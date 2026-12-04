@@ -1,0 +1,82 @@
+generator client {
+  provider      = "prisma-client-js"
+  binaryTargets = ["native", "linux-musl-openssl-3.0.x"]
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum LeadStatus {
+  NEW
+  CONTACTED
+  QUALIFIED
+  CONVERTED_TO_CLIENT
+  REJECTED
+}
+
+model SearchCampaign {
+  id          String    @id @default(uuid()) @db.Uuid
+  name        String
+  targetRoles String[]
+  locations   String[]
+  portals     String[]
+  isActive    Boolean   @default(true)
+  lastRunAt   DateTime?
+  createdAt   DateTime  @default(now())
+
+  @@index([isActive])
+}
+
+model CompanyLead {
+  id             String          @id @default(uuid()) @db.Uuid
+  companyName    String
+  normalizedName String          @unique
+  website        String?
+  industry       String?
+  companySize    String?
+  isConsultancy  Boolean         @default(false)
+  isBlacklisted  Boolean         @default(false)
+  leadScore      Int             @default(30)
+  status         LeadStatus      @default(NEW)
+  outreachPitch  String          @default("") @db.Text
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+  jobSignals     JobSignal[]
+  decisionMakers DecisionMaker[]
+
+  @@index([status, isBlacklisted])
+  @@index([leadScore])
+}
+
+model JobSignal {
+  id              String      @id @default(uuid()) @db.Uuid
+  companyLeadId   String      @db.Uuid
+  companyLead     CompanyLead @relation(fields: [companyLeadId], references: [id], onDelete: Cascade)
+  jobTitle        String
+  location        String
+  portalSource    String
+  jobUrl          String      @unique
+  urgencySignals  String      @default("")
+  postedTimeframe String?
+  discoveredAt    DateTime    @default(now())
+
+  @@index([companyLeadId])
+  @@index([portalSource])
+}
+
+model DecisionMaker {
+  id                 String      @id @default(uuid()) @db.Uuid
+  companyLeadId      String      @db.Uuid
+  companyLead        CompanyLead @relation(fields: [companyLeadId], references: [id], onDelete: Cascade)
+  fullName           String
+  designation        String
+  email              String?
+  phoneOrWhatsapp    String?
+  linkedinProfileUrl String?
+  confidenceNote     String      @default("")
+  createdAt          DateTime    @default(now())
+
+  @@index([companyLeadId])
+}

@@ -1,0 +1,71 @@
+import { NextRequest, NextResponse } from "next/server";
+import { prisma } from "@/lib/prisma";
+
+export const dynamic = "force-dynamic";
+
+export async function GET() {
+  try {
+    const campaigns = await prisma.searchCampaign.findMany({
+      orderBy: { createdAt: "desc" },
+    });
+    return NextResponse.json({ campaigns });
+  } catch (err) {
+    console.error("GET /api/campaigns failed:", err);
+    return NextResponse.json(
+      { error: "Failed to load search campaigns." },
+      { status: 500 }
+    );
+  }
+}
+
+export async function POST(req: NextRequest) {
+  let body: {
+    name?: string;
+    targetRoles?: string[];
+    locations?: string[];
+    portals?: string[];
+    isActive?: boolean;
+  };
+  try {
+    body = await req.json();
+  } catch {
+    return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
+  }
+
+  const name = body.name?.trim();
+  const targetRoles = Array.isArray(body.targetRoles)
+    ? body.targetRoles.map((r) => String(r).trim()).filter(Boolean)
+    : [];
+  const locations = Array.isArray(body.locations)
+    ? body.locations.map((l) => String(l).trim()).filter(Boolean)
+    : [];
+  const portals = Array.isArray(body.portals)
+    ? body.portals.map((p) => String(p).trim()).filter(Boolean)
+    : ["LinkedIn", "Naukri", "Shine", "Indeed"];
+
+  if (!name || targetRoles.length === 0 || locations.length === 0) {
+    return NextResponse.json(
+      { error: "Campaign name, target roles, and locations are required." },
+      { status: 400 }
+    );
+  }
+
+  try {
+    const campaign = await prisma.searchCampaign.create({
+      data: {
+        name,
+        targetRoles,
+        locations,
+        portals,
+        isActive: body.isActive ?? true,
+      },
+    });
+    return NextResponse.json({ campaign }, { status: 201 });
+  } catch (err) {
+    console.error("POST /api/campaigns failed:", err);
+    return NextResponse.json(
+      { error: "Failed to create campaign." },
+      { status: 500 }
+    );
+  }
+}

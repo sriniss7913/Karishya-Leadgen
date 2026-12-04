@@ -1,0 +1,552 @@
+"use client";
+
+import React, { useEffect, useState } from "react";
+import {
+  Ban,
+  Briefcase,
+  Building2,
+  Check,
+  Copy,
+  ExternalLink,
+  Flame,
+  Globe,
+  Loader2,
+  Mail,
+  MapPin,
+  MessageCircle,
+  RefreshCw,
+  Send,
+  Sparkles,
+  UserCheck,
+  X,
+} from "lucide-react";
+import { LinkedInIcon } from "@/components/LinkedInIcon";
+import type { CompanyLeadDTO, LeadStatus } from "@/types/leads";
+import { PortalBadge } from "@/components/PortalBadge";
+import { LeadScoreBadge, LeadStatusBadge } from "@/components/LeadStatusBadge";
+import {
+  buildLinkedInPeopleSearchUrl,
+  formatWhatsAppNumber,
+} from "@/lib/normalize";
+import {
+  STATUS_OPTIONS,
+  cn,
+  formatRelativeDate,
+  type GeminiFlashModelId,
+} from "@/lib/utils";
+
+interface LeadDossierDrawerProps {
+  lead: CompanyLeadDTO | null;
+  selectedModel: GeminiFlashModelId;
+  onClose: () => void;
+  onLeadUpdated: (updated: CompanyLeadDTO) => void;
+  onLeadBlacklisted: (id: string) => void;
+}
+
+export function LeadDossierDrawer({
+  lead,
+  selectedModel,
+  onClose,
+  onLeadUpdated,
+  onLeadBlacklisted,
+}: LeadDossierDrawerProps) {
+  const [pitchDraft, setPitchDraft] = useState("");
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [isSavingPitch, setIsSavingPitch] = useState(false);
+  const [isEnriching, setIsEnriching] = useState(false);
+  const [isExporting, setIsExporting] = useState(false);
+  const [isBlacklisting, setIsBlacklisting] = useState(false);
+  const [actionNotice, setActionNotice] = useState<string | null>(null);
+  const [atsExportJson, setAtsExportJson] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (lead) {
+      setPitchDraft(lead.outreachPitch || "");
+      setActionNotice(null);
+      setAtsExportJson(null);
+    }
+  }, [lead]);
+
+  if (!lead) return null;
+
+  const primaryDm = lead.decisionMakers[0] ?? null;
+  const whatsappNumber = primaryDm?.phoneOrWhatsapp
+    ? formatWhatsAppNumber(primaryDm.phoneOrWhatsapp)
+    : "";
+  const whatsappHref = whatsappNumber
+    ? `https://wa.me/${whatsappNumber}?text=${encodeURIComponent(pitchDraft)}`
+    : `https://wa.me/?text=${encodeURIComponent(pitchDraft)}`;
+
+  const emailSubject = `Pre-vetted candidates for ${
+    lead.jobSignals[0]?.jobTitle ?? "your active openings"
+  } at ${lead.companyName}`;
+  const mailtoHref = `mailto:${encodeURIComponent(
+    primaryDm?.email ?? ""
+  )}?subject=${encodeURIComponent(emailSubject)}&body=${encodeURIComponent(
+    pitchDraft
+  )}`;
+
+  const handleCopy = async (text: string, key: string) => {
+    await navigator.clipboard.writeText(text);
+    setCopiedKey(key);
+    setTimeout(() => setCopiedKey(null), 1800);
+  };
+
+  const handleStatusChange = async (nextStatus: LeadStatus) => {
+    try {
+      const res = await fetch(`/api/leads/${lead.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: nextStatus }),
+      });
+      const data = await res.json();
+      if (res.ok && data.lead) {
+        onLeadUpdated(data.lead);
+        setActionNotice(`Status updated to ${nextStatus}.`);
+      }
+    } catch {
+      setActionNotice("Failed to update status.");
+    }
+  };
+
+  const handleSavePitch = async () => {
+    setIsSavingPitch(true);
+    try {
+      const res = await fetch(`/api/leads/${lead.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ outreachPitch: pitchDraft }),
+      });
+      const data = await res.json();
+      if (res.ok && data.lead) {
+        onLeadUpdated(data.lead);
+        setActionNotice("Outreach pitch saved.");
+      }
+    } finally {
+      setIsSavingPitch(false);
+    }
+  };
+
+  const handleReEnrich = async () => {
+    setIsEnriching(true);
+    setActionNotice(null);
+    try {
+      const res = await fetch(`/api/leads/${lead.id}/enrich`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ model: selectedModel }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || "Enrichment failed.");
+      }
+      if (data.lead) {
+        onLeadUpdated(data.lead);
+        setPitchDraft(data.lead.outreachPitch || "");
+        setActionNotice(
+          `Enrichment complete (+${data.decisionMakersAdded} contact(s), Score: ${data.leadScore}/100).`
+        );
+      }
+    } catch (err) {
+      setActionNotice(
+        err instanceof Error ? err.message : "Failed to enrich contacts."
+      );
+    } finally {
+      setIsEnriching(false);
+    }
+  };
+
+  const handleExportToAts = async () => {
+    setIsExporting(true);
+    setActionNotice(null);
+    try {
+      const res = await fetch(`/api/leads/${lead.id}/export-to-ats`, {
+        method: "POST",
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || "ATS export failed.");
+      }
+      if (data.lead) {
+        onLeadUpdated(data.lead);
+      }
+      setAtsExportJson(JSON.stringify(data.atsPayload, null, 2));
+      setActionNotice(
+        "Marked as Client (CONVERTED_TO_CLIENT) and generated ATS export payload."
+      );
+    } catch (err) {
+      setActionNotice(
+        err instanceof Error ? err.message : "Failed to push to HR ATS."
+      );
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
+  const handleBlacklist = async () => {
+    setIsBlacklisting(true);
+    try {
+      const res = await fetch(`/api/leads/${lead.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ isBlacklisted: true, isConsultancy: true }),
+      });
+      if (res.ok) {
+        onLeadBlacklisted(lead.id);
+      }
+    } finally {
+      setIsBlacklisting(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex justify-end bg-slate-900/35 backdrop-blur-[1px]">
+      <div className="flex h-full w-full max-w-2xl flex-col bg-white shadow-2xl border-l border-slate-200">
+        {/* Drawer Header */}
+        <div className="flex items-start justify-between gap-4 border-b border-slate-200 px-6 py-4 bg-slate-50/70">
+          <div className="space-y-1.5 min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-lg font-bold text-slate-900 truncate">
+                {lead.companyName}
+              </h2>
+              <LeadScoreBadge score={lead.leadScore} />
+              <LeadStatusBadge status={lead.status} />
+            </div>
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500">
+              {lead.industry && (
+                <span className="inline-flex items-center gap-1">
+                  <Building2 className="h-3.5 w-3.5" />
+                  {lead.industry}
+                </span>
+              )}
+              {lead.companySize && <span>• {lead.companySize}</span>}
+              {lead.website && (
+                <a
+                  href={lead.website}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-indigo-600 hover:underline font-medium"
+                >
+                  <Globe className="h-3.5 w-3.5" />
+                  Website
+                  <ExternalLink className="h-3 w-3" />
+                </a>
+              )}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <select
+              value={lead.status}
+              onChange={(e) => handleStatusChange(e.target.value as LeadStatus)}
+              className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 focus:border-indigo-500 focus:outline-none"
+              aria-label="Lead Status"
+            >
+              {STATUS_OPTIONS.map((s) => (
+                <option key={s} value={s}>
+                  {s.replace(/_/g, " ")}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-200/70 hover:text-slate-700"
+              aria-label="Close lead dossier"
+            >
+              <X className="h-5 w-5" />
+            </button>
+          </div>
+        </div>
+
+        {/* Scrollable Content */}
+        <div className="flex-1 overflow-y-auto px-6 py-5 space-y-6">
+          {actionNotice && (
+            <div className="rounded-lg border border-indigo-200 bg-indigo-50 px-3.5 py-2 text-xs font-medium text-indigo-800">
+              {actionNotice}
+            </div>
+          )}
+
+          {/* Company & Job Signals */}
+          <section className="space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+                <Briefcase className="h-4 w-4 text-indigo-600" />
+                Active Job Signals ({lead.jobSignals.length})
+              </h3>
+            </div>
+
+            <div className="space-y-2.5">
+              {lead.jobSignals.map((job) => (
+                <div
+                  key={job.id}
+                  className="rounded-xl border border-slate-200 bg-white p-3.5 hover:border-slate-300 transition"
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <div className="font-semibold text-sm text-slate-900">
+                        {job.jobTitle}
+                      </div>
+                      <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                        <PortalBadge portal={job.portalSource} size="xs" />
+                        <span className="inline-flex items-center gap-1">
+                          <MapPin className="h-3 w-3" />
+                          {job.location}
+                        </span>
+                        {job.postedTimeframe && (
+                          <span>• {job.postedTimeframe}</span>
+                        )}
+                        <span className="text-[11px] text-slate-400">
+                          • Discovered {formatRelativeDate(job.discoveredAt)}
+                        </span>
+                      </div>
+                    </div>
+
+                    <a
+                      href={job.jobUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-indigo-50 hover:text-indigo-700 hover:border-indigo-200"
+                    >
+                      Source URL
+                      <ExternalLink className="h-3 w-3" />
+                    </a>
+                  </div>
+
+                  {job.urgencySignals && (
+                    <div className="mt-2 inline-flex items-center gap-1.5 rounded-md bg-rose-50 px-2 py-0.5 text-[11px] font-medium text-rose-700 border border-rose-200">
+                      <Flame className="h-3 w-3" />
+                      {job.urgencySignals}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          </section>
+
+          {/* Decision Makers Card */}
+          <section className="space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+                <UserCheck className="h-4 w-4 text-emerald-600" />
+                HR & Decision Makers ({lead.decisionMakers.length})
+              </h3>
+              <button
+                type="button"
+                onClick={handleReEnrich}
+                disabled={isEnriching}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+              >
+                {isEnriching ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <RefreshCw className="h-3.5 w-3.5" />
+                )}
+                Re-enrich via Gemini
+              </button>
+            </div>
+
+            {lead.decisionMakers.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-4 text-center text-xs text-slate-500">
+                No HR contacts enriched yet. Click{" "}
+                <span className="font-semibold text-slate-700">
+                  Re-enrich via Gemini
+                </span>{" "}
+                to run a Google Search contact waterfall.
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {lead.decisionMakers.map((dm) => {
+                  const linkedinHref =
+                    dm.linkedinProfileUrl ||
+                    buildLinkedInPeopleSearchUrl(lead.companyName, dm.fullName);
+
+                  return (
+                    <div
+                      key={dm.id}
+                      className="rounded-xl border border-slate-200 bg-slate-50/60 p-4 space-y-2.5"
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div>
+                          <div className="font-semibold text-sm text-slate-900">
+                            {dm.fullName}
+                          </div>
+                          <div className="text-xs text-slate-600">
+                            {dm.designation}
+                          </div>
+                        </div>
+                        <a
+                          href={linkedinHref}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-medium text-blue-700 hover:bg-blue-100"
+                        >
+                          <LinkedInIcon className="h-3.5 w-3.5" />
+                          {dm.linkedinProfileUrl ? "Profile" : "Search LinkedIn"}
+                        </a>
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        <div className="flex items-center justify-between rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs">
+                          <span className="truncate text-slate-700 font-mono">
+                            {dm.email || "No direct email found"}
+                          </span>
+                          {dm.email && (
+                            <button
+                              type="button"
+                              onClick={() => handleCopy(dm.email!, `email-${dm.id}`)}
+                              className="ml-2 shrink-0 text-slate-400 hover:text-indigo-600"
+                              title="Copy email"
+                            >
+                              {copiedKey === `email-${dm.id}` ? (
+                                <Check className="h-3.5 w-3.5 text-emerald-600" />
+                              ) : (
+                                <Copy className="h-3.5 w-3.5" />
+                              )}
+                            </button>
+                          )}
+                        </div>
+
+                        <div className="flex items-center justify-between rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs">
+                          <span className="truncate text-slate-700 font-mono">
+                            {dm.phoneOrWhatsapp || "No phone/WhatsApp found"}
+                          </span>
+                          {dm.phoneOrWhatsapp && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleCopy(dm.phoneOrWhatsapp!, `phone-${dm.id}`)
+                              }
+                              className="ml-2 shrink-0 text-slate-400 hover:text-indigo-600"
+                              title="Copy phone"
+                            >
+                              {copiedKey === `phone-${dm.id}` ? (
+                                <Check className="h-3.5 w-3.5 text-emerald-600" />
+                              ) : (
+                                <Copy className="h-3.5 w-3.5" />
+                              )}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {dm.confidenceNote && (
+                        <p className="text-[11px] text-slate-500">
+                          Source: {dm.confidenceNote}
+                        </p>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+
+          {/* One-Click Outreach Box */}
+          <section className="space-y-3 rounded-xl border border-indigo-200 bg-indigo-50/40 p-4">
+            <div className="flex items-center justify-between">
+              <h3 className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+                <Sparkles className="h-4 w-4 text-indigo-600" />
+                One-Click B2B Outreach Pitch
+              </h3>
+              <button
+                type="button"
+                onClick={handleSavePitch}
+                disabled={isSavingPitch}
+                className="text-xs font-medium text-indigo-700 hover:underline disabled:opacity-50"
+              >
+                {isSavingPitch ? "Saving..." : "Save edits"}
+              </button>
+            </div>
+
+            <textarea
+              rows={4}
+              value={pitchDraft}
+              onChange={(e) => setPitchDraft(e.target.value)}
+              placeholder="AI-generated 3-sentence personalized recruitment pitch..."
+              className="w-full rounded-lg border border-slate-200 bg-white p-3 text-sm text-slate-800 leading-relaxed focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/15"
+            />
+
+            <div className="flex flex-wrap items-center gap-2.5">
+              <a
+                href={whatsappHref}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={() => {
+                  if (lead.status === "NEW") void handleStatusChange("CONTACTED");
+                }}
+                className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-emerald-700"
+              >
+                <MessageCircle className="h-4 w-4" />
+                Send via WhatsApp
+              </a>
+
+              <a
+                href={mailtoHref}
+                onClick={() => {
+                  if (lead.status === "NEW") void handleStatusChange("CONTACTED");
+                }}
+                className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-slate-800"
+              >
+                <Mail className="h-4 w-4" />
+                Send via Email
+              </a>
+
+              <button
+                type="button"
+                onClick={handleExportToAts}
+                disabled={isExporting}
+                className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-indigo-700 disabled:opacity-60"
+              >
+                {isExporting ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Send className="h-4 w-4" />
+                )}
+                Push to HR ATS Clients
+              </button>
+            </div>
+
+            {atsExportJson && (
+              <div className="mt-3 space-y-1.5">
+                <div className="flex items-center justify-between text-[11px] font-semibold text-slate-600">
+                  <span>ATS Webhook / JSON Export (/api/leads/{lead.id}/export-to-ats)</span>
+                  <button
+                    type="button"
+                    onClick={() => handleCopy(atsExportJson, "ats-json")}
+                    className="inline-flex items-center gap-1 text-indigo-600 hover:underline"
+                  >
+                    {copiedKey === "ats-json" ? "Copied!" : "Copy JSON"}
+                  </button>
+                </div>
+                <pre className="max-h-48 overflow-auto rounded-lg border border-slate-200 bg-slate-900 p-3 font-mono text-[11px] text-emerald-300">
+                  {atsExportJson}
+                </pre>
+              </div>
+            )}
+          </section>
+        </div>
+
+        {/* Footer Actions */}
+        <div className="flex items-center justify-between border-t border-slate-200 bg-slate-50 px-6 py-3">
+          <span className="text-xs text-slate-500">
+            Last updated {formatRelativeDate(lead.updatedAt)}
+          </span>
+          <button
+            type="button"
+            onClick={handleBlacklist}
+            disabled={isBlacklisting}
+            className={cn(
+              "inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+            )}
+          >
+            <Ban className="h-3.5 w-3.5" />
+            {isBlacklisting
+              ? "Blacklisting..."
+              : "Blacklist / Mark as Consultancy"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

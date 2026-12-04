@@ -1,0 +1,151 @@
+import { NextRequest, NextResponse } from "next/server";
+import { LeadStatus } from "@prisma/client";
+import { prisma } from "@/lib/prisma";
+
+export const dynamic = "force-dynamic";
+
+type RouteContext = {
+  params: Promise<{ id: string }>;
+};
+
+function buildAtsExportPayload(lead: {
+  id: string;
+  companyName: string;
+  normalizedName: string;
+  website: string | null;
+  industry: string | null;
+  companySize: string | null;
+  leadScore: number;
+  status: LeadStatus;
+  outreachPitch: string;
+  jobSignals: Array<{
+    id: string;
+    jobTitle: string;
+    location: string;
+    portalSource: string;
+    jobUrl: string;
+    urgencySignals: string;
+    postedTimeframe: string | null;
+    discoveredAt: Date;
+  }>;
+  decisionMakers: Array<{
+    id: string;
+    fullName: string;
+    designation: string;
+    email: string | null;
+    phoneOrWhatsapp: string | null;
+    linkedinProfileUrl: string | null;
+    confidenceNote: string;
+  }>;
+}) {
+  return {
+    schemaVersion: "1.0",
+    exportedAt: new Date().toISOString(),
+    sourceSystem: "karishya-ai-leadgen",
+    clientAccount: {
+      externalLeadId: lead.id,
+      companyName: lead.companyName,
+      normalizedKey: lead.normalizedName,
+      website: lead.website,
+      industry: lead.industry,
+      companySize: lead.companySize,
+      accountStatus: "ACTIVE_CLIENT_LEAD",
+      leadScore: lead.leadScore,
+    },
+    hiringMandates: lead.jobSignals.map((job) => ({
+      externalJobId: job.id,
+      title: job.jobTitle,
+      location: job.location,
+      sourcePortal: job.portalSource,
+      sourceUrl: job.jobUrl,
+      urgencyNotes: job.urgencySignals,
+      postedTimeframe: job.postedTimeframe,
+      discoveredAt: job.discoveredAt.toISOString(),
+    })),
+    contacts: lead.decisionMakers.map((dm) => ({
+      externalContactId: dm.id,
+      fullName: dm.fullName,
+      title: dm.designation,
+      email: dm.email,
+      phone: dm.phoneOrWhatsapp,
+      linkedinUrl: dm.linkedinProfileUrl,
+      verificationNote: dm.confidenceNote,
+    })),
+    outreachContext: {
+      draftedPitch: lead.outreachPitch,
+    },
+  };
+}
+
+export async function GET(_req: NextRequest, context: RouteContext) {
+  const { id } = await context.params;
+  try {
+    const lead = await prisma.companyLead.findUnique({
+      where: { id },
+      include: {
+        jobSignals: { orderBy: { discoveredAt: "desc" } },
+        decisionMakers: { orderBy: { createdAt: "asc" } },
+      },
+    });
+    if (!lead) {
+      return NextResponse.json({ error: "Lead not found." }, { status: 404 });
+    }
+    return NextResponse.json({
+      lead,
+      atsPayload: buildAtsExportPayload(lead),
+    });
+  } catch (err) {
+    console.error("GET /api/leads/[id]/export-to-ats failed:", err);
+    return NextResponse.json(
+      { error: "Failed to build ATS export payload." },
+      { status: 500 }
+    );
+  }
+}
+
+export async function POST(_req: NextRequest, context: RouteContext) {
+  const { id } = await context.params;
+
+  try {
+    const lead = await prisma.companyLead.update({
+      where: { id },
+      data: {
+        status: LeadStatus.CONVERTED_TO_CLIENT,
+      },
+      include: {
+        jobSignals: { orderBy: { discoveredAt: "desc" } },
+        decisionMakers: { orderBy: { createdAt: "asc" } },
+      },
+    });
+
+    const atsPayload = buildAtsExportPayload(lead);
+
+    let webhookDispatched = false;
+    const webhookUrl = process.env.ATS_WEBHOOK_URL?.trim();
+    if (webhookUrl) {
+      try {
+        const res = await fetch(webhookUrl, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(atsPayload),
+        });
+        webhookDispatched = res.ok;
+      } catch (webhookErr) {
+        console.warn("ATS webhook forward failed:", webhookErr);
+      }
+    }
+
+    return NextResponse.json({
+      exported: true,
+      webhookDispatched,
+      lead,
+      atsPayload,
+    });
+  } catch (err) {
+    console.error("POST /api/leads/[id]/export-to-ats failed:", err);
+    return NextResponse.json(
+      { error: "Failed to export lead to HR ATS." },
+      { status: 500 }
+    );
+  }
+}

@@ -1,0 +1,103 @@
+import { NextRequest, NextResponse } from "next/server";
+import { LeadStatus } from "@prisma/client";
+import { prisma } from "@/lib/prisma";
+
+export const dynamic = "force-dynamic";
+
+type RouteContext = {
+  params: Promise<{ id: string }>;
+};
+
+export async function GET(_req: NextRequest, context: RouteContext) {
+  const { id } = await context.params;
+  try {
+    const lead = await prisma.companyLead.findUnique({
+      where: { id },
+      include: {
+        jobSignals: { orderBy: { discoveredAt: "desc" } },
+        decisionMakers: { orderBy: { createdAt: "asc" } },
+      },
+    });
+
+    if (!lead) {
+      return NextResponse.json({ error: "Lead not found." }, { status: 404 });
+    }
+    return NextResponse.json({ lead });
+  } catch (err) {
+    console.error("GET /api/leads/[id] failed:", err);
+    return NextResponse.json(
+      { error: "Failed to fetch lead." },
+      { status: 500 }
+    );
+  }
+}
+
+export async function PATCH(req: NextRequest, context: RouteContext) {
+  const { id } = await context.params;
+
+  let body: {
+    status?: string;
+    outreachPitch?: string;
+    isBlacklisted?: boolean;
+    isConsultancy?: boolean;
+  };
+  try {
+    body = await req.json();
+  } catch {
+    return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
+  }
+
+  const data: Record<string, unknown> = {};
+
+  if (body.status !== undefined) {
+    if (!Object.values(LeadStatus).includes(body.status as LeadStatus)) {
+      return NextResponse.json({ error: "Invalid status value." }, { status: 400 });
+    }
+    data.status = body.status as LeadStatus;
+  }
+
+  if (body.outreachPitch !== undefined) {
+    data.outreachPitch = String(body.outreachPitch);
+  }
+
+  if (body.isBlacklisted !== undefined) {
+    data.isBlacklisted = Boolean(body.isBlacklisted);
+  }
+
+  if (body.isConsultancy !== undefined) {
+    data.isConsultancy = Boolean(body.isConsultancy);
+  }
+
+  try {
+    const updated = await prisma.companyLead.update({
+      where: { id },
+      data,
+      include: {
+        jobSignals: { orderBy: { discoveredAt: "desc" } },
+        decisionMakers: { orderBy: { createdAt: "asc" } },
+      },
+    });
+
+    return NextResponse.json({ lead: updated });
+  } catch (err) {
+    console.error("PATCH /api/leads/[id] failed:", err);
+    return NextResponse.json(
+      { error: "Failed to update lead." },
+      { status: 500 }
+    );
+  }
+}
+
+export async function DELETE(_req: NextRequest, context: RouteContext) {
+  const { id } = await context.params;
+  try {
+    await prisma.companyLead.delete({ where: { id } });
+    return NextResponse.json({ deleted: true });
+  } catch (err) {
+    console.error("DELETE /api/leads/[id] failed:", err);
+    return NextResponse.json(
+      { error: "Failed to delete lead." },
+      { status: 500 }
+    );
+  }
+}

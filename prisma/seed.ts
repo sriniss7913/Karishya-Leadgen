@@ -1,0 +1,191 @@
+import { PrismaClient, LeadStatus } from "@prisma/client";
+import { normalizeCompanyName } from "../src/lib/normalize";
+
+const prisma = new PrismaClient();
+
+async function main() {
+  console.log("Seeding Karishya B2B Job-Lead Discovery database...");
+
+  const sampleLeads = [
+    {
+      companyName: "FinStack Payments Pvt Ltd",
+      website: "https://finstackpayments.in",
+      industry: "FinTech / B2B Payments SaaS",
+      companySize: "120-250 employees",
+      isConsultancy: false,
+      isBlacklisted: false,
+      leadScore: 100,
+      status: LeadStatus.NEW,
+      outreachPitch:
+        "Hi Priya, noticed FinStack Payments is urgently hiring for a Senior React Developer and Java Backend Engineer in Bengaluru with immediate joiner requirements. Our specialized tech recruitment desk maintains a pre-vetted bench of FinTech full-stack engineers ready to interview within 48 hours. Would you be open to a quick 10-minute call this week to see if we can help close these roles faster?",
+      jobSignals: [
+        {
+          jobTitle: "Senior React Developer",
+          location: "Bengaluru",
+          portalSource: "LinkedIn",
+          jobUrl: "https://www.linkedin.com/jobs/view/seed-finstack-react-bengaluru",
+          urgencySignals: "Immediate joiner, High priority product sprint",
+          postedTimeframe: "2 days ago",
+        },
+        {
+          jobTitle: "Java Backend Engineer (Spring Boot / Kafka)",
+          location: "Bengaluru",
+          portalSource: "Naukri",
+          jobUrl: "https://www.naukri.com/job-listings-seed-finstack-java-bengaluru",
+          urgencySignals: "Multiple openings (3 positions), Urgent",
+          postedTimeframe: "1 day ago",
+        },
+      ],
+      decisionMakers: [
+        {
+          fullName: "Priya Narayanan",
+          designation: "Head of Talent Acquisition",
+          email: "priya.n@finstackpayments.in",
+          phoneOrWhatsapp: "+91 98450 11234",
+          linkedinProfileUrl: "https://www.linkedin.com/in/priya-narayanan-ta",
+          confidenceNote: "Company careers page & indexed LinkedIn profile",
+        },
+      ],
+    },
+    {
+      companyName: "Kovai CloudOps Systems Ltd",
+      website: "https://kovaicloudops.io",
+      industry: "Enterprise Cloud & DevOps Automation",
+      companySize: "50-120 employees",
+      isConsultancy: false,
+      isBlacklisted: false,
+      leadScore: 80,
+      status: LeadStatus.QUALIFIED,
+      outreachPitch:
+        "Hello Karthik, I saw Kovai CloudOps is actively scaling its Chennai engineering pod with immediate openings for Site Reliability Engineers and a Technical Sales Manager. We specialize in placing niche DevOps and B2B SaaS sales talent across Tamil Nadu and remote India on a success-fee model. Happy to share 3 screened profiles matching your stack if you're open to external support.",
+      jobSignals: [
+        {
+          jobTitle: "Site Reliability Engineer (AWS / Kubernetes)",
+          location: "Chennai",
+          portalSource: "Naukri",
+          jobUrl: "https://www.naukri.com/job-listings-seed-kovai-sre-chennai",
+          urgencySignals: "Immediate joiner preferred",
+          postedTimeframe: "3 days ago",
+        },
+        {
+          jobTitle: "Enterprise Sales Manager - SaaS",
+          location: "Chennai",
+          portalSource: "Indeed",
+          jobUrl: "https://in.indeed.com/viewjob?jk=seed-kovai-sales-chennai",
+          urgencySignals: "Actively hiring",
+          postedTimeframe: "4 days ago",
+        },
+      ],
+      decisionMakers: [
+        {
+          fullName: "Karthik Subramanian",
+          designation: "Co-Founder & VP Engineering",
+          email: "karthik@kovaicloudops.io",
+          phoneOrWhatsapp: "+91 98401 77890",
+          linkedinProfileUrl: "https://www.linkedin.com/in/karthik-subramanian-cloudops",
+          confidenceNote: "Official leadership page & press release",
+        },
+      ],
+    },
+    {
+      companyName: "MediBridge HealthTech Inc",
+      website: "https://medibridgehealth.com",
+      industry: "Digital Healthcare & Diagnostics",
+      companySize: "200-500 employees",
+      isConsultancy: false,
+      isBlacklisted: false,
+      leadScore: 75,
+      status: LeadStatus.CONTACTED,
+      outreachPitch:
+        "Hi Ananya, congrats on MediBridge HealthTech's expansion — I noticed your urgent openings for a Full-Stack Node.js Engineer and QA Automation Lead on Shine and LinkedIn. Our agency has a dedicated HealthTech hiring pod that consistently cuts time-to-hire by 40% for remote India product teams. Let me know if we can send over a curated shortlist for your engineering managers.",
+      jobSignals: [
+        {
+          jobTitle: "Full-Stack Node.js & Next.js Developer",
+          location: "Remote India",
+          portalSource: "Shine",
+          jobUrl: "https://www.shine.com/jobs/seed-medibridge-fullstack-remote",
+          urgencySignals: "Walk-in / Immediate hiring drive",
+          postedTimeframe: "2 days ago",
+        },
+      ],
+      decisionMakers: [
+        {
+          fullName: "Ananya Deshmukh",
+          designation: "Senior HR Business Partner",
+          email: "ananya.hr@medibridgehealth.com",
+          phoneOrWhatsapp: "+91 97654 33210",
+          linkedinProfileUrl: "https://www.linkedin.com/in/ananya-deshmukh-hr",
+          confidenceNote: "Company contact directory & LinkedIn search",
+        },
+      ],
+    },
+  ];
+
+  for (const lead of sampleLeads) {
+    const normalizedName = normalizeCompanyName(lead.companyName);
+    const existing = await prisma.companyLead.findUnique({
+      where: { normalizedName },
+    });
+
+    if (existing) {
+      console.log(`Skipping existing seed lead: ${lead.companyName}`);
+      continue;
+    }
+
+    await prisma.companyLead.create({
+      data: {
+        companyName: lead.companyName,
+        normalizedName,
+        website: lead.website,
+        industry: lead.industry,
+        companySize: lead.companySize,
+        isConsultancy: lead.isConsultancy,
+        isBlacklisted: lead.isBlacklisted,
+        leadScore: lead.leadScore,
+        status: lead.status,
+        outreachPitch: lead.outreachPitch,
+        jobSignals: {
+          create: lead.jobSignals,
+        },
+        decisionMakers: {
+          create: lead.decisionMakers,
+        },
+      },
+    });
+    console.log(`Seeded lead: ${lead.companyName}`);
+  }
+
+  const existingCampaigns = await prisma.searchCampaign.count();
+  if (existingCampaigns === 0) {
+    await prisma.searchCampaign.createMany({
+      data: [
+        {
+          name: "South India Full-Stack & Java Hiring",
+          targetRoles: ["React Developer", "Java Backend", "Sales Manager"],
+          locations: ["Chennai", "Bengaluru", "Remote India"],
+          portals: ["LinkedIn", "Naukri", "Shine", "Indeed"],
+          isActive: true,
+        },
+        {
+          name: "SaaS & FinTech DevOps / SRE",
+          targetRoles: ["DevOps Engineer", "Site Reliability Engineer", "Node.js Developer"],
+          locations: ["Bengaluru", "Hyderabad", "Pune"],
+          portals: ["LinkedIn", "Naukri"],
+          isActive: false,
+        },
+      ],
+    });
+    console.log("Seeded default search campaigns.");
+  }
+
+  console.log("Seed completed successfully.");
+}
+
+main()
+  .catch((err) => {
+    console.error("Seed failed:", err);
+    process.exit(1);
+  })
+  .finally(async () => {
+    await prisma.$disconnect();
+  });
