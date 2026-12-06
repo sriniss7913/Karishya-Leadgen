@@ -30,7 +30,7 @@ services:
       NODE_ENV: production
       PORT: 3000
       HOSTNAME: 0.0.0.0
-      DATABASE_URL: ${DATABASE_URL:-postgresql://postgres:postgres@postgres:5432/karishya_leads?schema=public}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-karishya_leads}?schema=public
       GEMINI_API_KEY: ${GEMINI_API_KEY}
     healthcheck:
       test:
