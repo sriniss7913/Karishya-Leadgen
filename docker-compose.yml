@@ -1,18 +1,17 @@
 services:
   postgres:
     image: postgres:16-alpine
-    container_name: karishya_leadsgen_db
     restart: unless-stopped
     environment:
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
-      POSTGRES_DB: karishya_leads
-    ports:
-      - "5433:5432"
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: ${POSTGRES_DB:-karishya_leads}
+    expose:
+      - "5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d karishya_leads"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-karishya_leads}"]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -21,16 +20,30 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    container_name: karishya_leadsgen_app
     restart: unless-stopped
     depends_on:
       postgres:
         condition: service_healthy
-    ports:
-      - "3001:3000"
+    expose:
+      - "3000"
     environment:
-      DATABASE_URL: postgresql://postgres:postgres@postgres:5432/karishya_leads?schema=public
-      GEMINI_API_KEY: ${GEMINI_API_KEY:-your-gemini-api-key-here}
+      NODE_ENV: production
+      PORT: 3000
+      HOSTNAME: 0.0.0.0
+      DATABASE_URL: ${DATABASE_URL:-postgresql://postgres:postgres@postgres:5432/karishya_leads?schema=public}
+      GEMINI_API_KEY: ${GEMINI_API_KEY}
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3000/api/health').then((r)=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
 
 volumes:
   pgdata:

@@ -10,9 +10,16 @@ Full-stack B2B recruitment intelligence platform powered **exclusively** by the 
    ```
 2. Start PostgreSQL and the Next.js 15 application:
    ```bash
-   docker compose up --build
+   docker compose -f docker-compose.yml -f docker-compose.local.yml up --build
    ```
-3. Open [http://localhost:3001](http://localhost:3001) (mapped from container port `3000` to avoid conflicts with local services on `3000`/`5432`). The container automatically applies the Prisma migrations and seeds 3 sample Indian tech/SME hiring leads plus 2 default search campaigns.
+3. Open [http://localhost:3001](http://localhost:3001) (mapped from container port `3000` via `docker-compose.local.yml` to avoid conflicts with local services on `3000`/`5432`). The container automatically applies the Prisma migrations and seeds 3 sample Indian tech/SME hiring leads plus 2 default search campaigns.
+
+## Coolify / Production Deployment
+
+`docker-compose.yml` is configured for Coolify + Traefik out of the box (no hardcoded `container_name` or host `ports` bindings; `app` exposes port `3000` with a `/api/health` healthcheck).
+1. Point Coolify at the repository using **Docker Compose** build pack.
+2. Set `GEMINI_API_KEY` in Coolify's **Environment Variables** tab.
+3. Set your domain's internal port to `3000` in Coolify's `app` service settings and deploy.
 
 ## Local Development (Without Docker App Container)
 

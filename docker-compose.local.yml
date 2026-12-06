@@ -1,0 +1,10 @@
+# Optional override for local Docker Desktop execution (maps host ports)
+# Usage: docker compose -f docker-compose.yml -f docker-compose.local.yml up --build
+services:
+  postgres:
+    ports:
+      - "5433:5432"
+
+  app:
+    ports:
+      - "3001:3000"
