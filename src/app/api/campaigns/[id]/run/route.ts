@@ -1,12 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
+import { SearchRunStatus } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
-import {
-  GeminiAgentError,
-  runDiscoveryAndEnrichmentPipeline,
-} from "@/services/geminiLeadAgent";
+import { computeQueryHash } from "@/lib/dateFilter";
+import { enqueueSearchRun } from "@/lib/queue";
 
 export const dynamic = "force-dynamic";
-export const maxDuration = 300;
 
 type RouteContext = {
   params: Promise<{ id: string }>;
@@ -21,29 +19,47 @@ export async function POST(_req: NextRequest, context: RouteContext) {
       return NextResponse.json({ error: "Campaign not found." }, { status: 404 });
     }
 
-    const result = await runDiscoveryAndEnrichmentPipeline({
+    const queryHash = computeQueryHash({
       targetRoles: campaign.targetRoles,
       locations: campaign.locations,
       portals: campaign.portals,
       excludeConsultancies: true,
+      dateFilterType: campaign.dateFilterType,
+      jobsPerPortal: 25,
     });
 
-    const updated = await prisma.searchCampaign.update({
-      where: { id: campaign.id },
-      data: { lastRunAt: new Date() },
+    const searchRun = await prisma.searchRun.create({
+      data: {
+        campaignId: campaign.id,
+        targetRoles: campaign.targetRoles,
+        locations: campaign.locations,
+        portals: campaign.portals,
+        excludeConsultancies: true,
+        jobsPerPortal: 25,
+        queryHash,
+        dateFilterType: campaign.dateFilterType,
+        maxChargeUsd: 0.25,
+        status: SearchRunStatus.QUEUED,
+        progressPercent: 5,
+        statusMessage: `Queued campaign "${campaign.name}"...`,
+      },
     });
 
-    return NextResponse.json({ campaign: updated, result });
-  } catch (err) {
-    if (err instanceof GeminiAgentError) {
-      return NextResponse.json(
-        { error: err.message, code: err.code },
-        { status: err.statusCode }
-      );
-    }
+    await enqueueSearchRun(searchRun.id);
+
     return NextResponse.json(
       {
-        error: err instanceof Error ? err.message : "Failed to run campaign.",
+        campaign,
+        searchRunId: searchRun.id,
+        searchRun,
+      },
+      { status: 202 }
+    );
+  } catch (err) {
+    console.error("POST /api/campaigns/[id]/run failed:", err);
+    return NextResponse.json(
+      {
+        error: err instanceof Error ? err.message : "Failed to enqueue campaign.",
       },
       { status: 500 }
     );

@@ -16,17 +16,76 @@ enum LeadStatus {
   REJECTED
 }
 
+enum DateFilterType {
+  PAST_24H
+  PAST_3D
+  PAST_7D
+  PAST_14D
+  PAST_30D
+  CUSTOM_RANGE
+}
+
+enum SearchRunStatus {
+  QUEUED
+  SCRAPING_PORTALS
+  AI_FILTERING
+  ENRICHING_CONTACTS
+  COMPLETED
+  FAILED
+}
+
+enum PhoneRevealStatus {
+  NOT_REQUESTED
+  PENDING_WEBHOOK
+  REVEALED
+  UNAVAILABLE
+}
+
 model SearchCampaign {
-  id          String    @id @default(uuid()) @db.Uuid
-  name        String
-  targetRoles String[]
-  locations   String[]
-  portals     String[]
-  isActive    Boolean   @default(true)
-  lastRunAt   DateTime?
-  createdAt   DateTime  @default(now())
+  id             String         @id @default(uuid()) @db.Uuid
+  name           String
+  targetRoles    String[]
+  locations      String[]
+  portals        String[]
+  dateFilterType DateFilterType @default(PAST_7D)
+  isActive       Boolean        @default(true)
+  lastRunAt      DateTime?
+  createdAt      DateTime       @default(now())
+  searchRuns     SearchRun[]
 
   @@index([isActive])
+}
+
+model SearchRun {
+  id                    String          @id @default(uuid()) @db.Uuid
+  campaignId            String?         @db.Uuid
+  campaign              SearchCampaign? @relation(fields: [campaignId], references: [id], onDelete: SetNull)
+  targetRoles           String[]
+  locations             String[]
+  portals               String[]
+  excludeConsultancies  Boolean         @default(true)
+  jobsPerPortal         Int             @default(25)
+  queryHash             String
+  dateFilterType        DateFilterType  @default(PAST_7D)
+  customStartDate       DateTime?
+  customEndDate         DateTime?
+  maxChargeUsd          Float           @default(0.25)
+  status                SearchRunStatus @default(QUEUED)
+  progressPercent       Int             @default(0)
+  statusMessage         String          @default("Queued for discovery...")
+  jobsFound             Int             @default(0)
+  consultanciesFiltered Int             @default(0)
+  companiesUpserted     Int             @default(0)
+  companiesEnriched     Int             @default(0)
+  warnings              String[]        @default([])
+  errorMessage          String?
+  createdAt             DateTime        @default(now())
+  updatedAt             DateTime        @updatedAt
+  completedAt           DateTime?
+
+  @@index([queryHash])
+  @@index([status])
+  @@index([createdAt])
 }
 
 model CompanyLead {
@@ -34,6 +93,8 @@ model CompanyLead {
   companyName    String
   normalizedName String          @unique
   website        String?
+  domain         String?
+  linkedinUrl    String?
   industry       String?
   companySize    String?
   isConsultancy  Boolean         @default(false)
@@ -41,6 +102,7 @@ model CompanyLead {
   leadScore      Int             @default(30)
   status         LeadStatus      @default(NEW)
   outreachPitch  String          @default("") @db.Text
+  lastEnrichedAt DateTime?
   createdAt      DateTime        @default(now())
   updatedAt      DateTime        @updatedAt
   jobSignals     JobSignal[]
@@ -51,32 +113,40 @@ model CompanyLead {
 }
 
 model JobSignal {
-  id              String      @id @default(uuid()) @db.Uuid
-  companyLeadId   String      @db.Uuid
-  companyLead     CompanyLead @relation(fields: [companyLeadId], references: [id], onDelete: Cascade)
-  jobTitle        String
-  location        String
-  portalSource    String
-  jobUrl          String      @unique
-  urgencySignals  String      @default("")
-  postedTimeframe String?
-  discoveredAt    DateTime    @default(now())
+  id                  String      @id @default(uuid()) @db.Uuid
+  companyLeadId       String      @db.Uuid
+  companyLead         CompanyLead @relation(fields: [companyLeadId], references: [id], onDelete: Cascade)
+  jobTitle            String
+  location            String
+  portalSource        String
+  jobUrl              String      @unique
+  urgencySignals      String      @default("")
+  postedTimeframe     String?
+  postedAt            DateTime?
+  salaryText          String?
+  jobPosterName       String?
+  jobPosterProfileUrl String?
+  discoveredAt        DateTime    @default(now())
 
   @@index([companyLeadId])
   @@index([portalSource])
+  @@index([postedAt])
 }
 
 model DecisionMaker {
-  id                 String      @id @default(uuid()) @db.Uuid
-  companyLeadId      String      @db.Uuid
-  companyLead        CompanyLead @relation(fields: [companyLeadId], references: [id], onDelete: Cascade)
+  id                 String            @id @default(uuid()) @db.Uuid
+  companyLeadId      String            @db.Uuid
+  companyLead        CompanyLead       @relation(fields: [companyLeadId], references: [id], onDelete: Cascade)
   fullName           String
   designation        String
   email              String?
+  emailStatus        String?
   phoneOrWhatsapp    String?
+  phoneRevealStatus  PhoneRevealStatus @default(NOT_REQUESTED)
   linkedinProfileUrl String?
-  confidenceNote     String      @default("")
-  createdAt          DateTime    @default(now())
+  apolloPersonId     String?           @unique
+  confidenceNote     String            @default("")
+  createdAt          DateTime          @default(now())
 
   @@index([companyLeadId])
 }

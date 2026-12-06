@@ -54,6 +54,8 @@ export default function DashboardPage() {
     useState<GeminiFlashModelId>(DEFAULT_GEMINI_MODEL);
   const [loading, setLoading] = useState(true);
   const [geminiConfigured, setGeminiConfigured] = useState(true);
+  const [apifyConfigured, setApifyConfigured] = useState(true);
+  const [apolloConfigured, setApolloConfigured] = useState(true);
   const [dbError, setDbError] = useState<string | null>(null);
 
   // Inbox Filters
@@ -68,6 +70,8 @@ export default function DashboardPage() {
       const res = await fetch("/api/health");
       const data = await res.json();
       setGeminiConfigured(Boolean(data.geminiConfigured));
+      setApifyConfigured(Boolean(data.apifyConfigured));
+      setApolloConfigured(Boolean(data.apolloConfigured));
       if (!data.databaseConnected) {
         setDbError("Database connection unavailable. Check PostgreSQL status.");
       } else {
@@ -242,6 +246,8 @@ export default function DashboardPage() {
             {/* Quick Scan Trigger */}
             <DiscoveryPanel
               geminiConfigured={geminiConfigured}
+              apifyConfigured={apifyConfigured}
+              apolloConfigured={apolloConfigured}
               selectedModel={selectedModel}
               onModelChange={setSelectedModel}
               onDiscoveryCompleted={refreshAll}

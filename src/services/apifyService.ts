@@ -1,0 +1,394 @@
+import { ApifyClient } from "apify-client";
+import type { DateFilterType } from "@prisma/client";
+import {
+  isWithinDateWindow,
+  parsePostedDate,
+  resolveDateWindow,
+  type DateWindow,
+} from "@/lib/dateFilter";
+
+export interface ApifyJobItem {
+  companyName: string;
+  companyWebsite?: string | null;
+  companyLinkedinUrl?: string | null;
+  jobTitle: string;
+  location: string;
+  portalSource: string;
+  jobUrl: string;
+  descriptionSnippet?: string;
+  urgencySignals: string;
+  postedTimeframe: string | null;
+  postedAt: Date | null;
+  salaryText: string | null;
+  jobPosterName: string | null;
+  jobPosterProfileUrl: string | null;
+}
+
+export interface ApifyExtractionParams {
+  targetRoles: string[];
+  locations: string[];
+  portals: string[];
+  dateFilterType: DateFilterType;
+  customStartDate?: Date | string | null;
+  customEndDate?: Date | string | null;
+  jobsPerPortal?: number;
+  maxChargeUsd?: number;
+}
+
+export interface ApifyExtractionResult {
+  jobs: ApifyJobItem[];
+  warnings: string[];
+  skippedDueToMissingToken: boolean;
+  filteredOutByDate: number;
+}
+
+const DEFAULT_ACTORS = {
+  LinkedIn:
+    process.env.APIFY_LINKEDIN_ACTOR?.trim() || "curious_coder/linkedin-jobs-scraper",
+  Indeed: process.env.APIFY_INDEED_ACTOR?.trim() || "misceres/indeed-scraper",
+  Naukri:
+    process.env.APIFY_NAUKRI_ACTOR?.trim() || "naukri-scraper/naukri-jobs-scraper",
+  Shine:
+    process.env.APIFY_SHINE_ACTOR?.trim() || "shine-scraper/shine-jobs-scraper",
+};
+
+function mapLinkedInFpr(dateFilterType: DateFilterType, daysBack: number): string {
+  switch (dateFilterType) {
+    case "PAST_24H":
+      return "r86400";
+    case "PAST_3D":
+      return "r259200";
+    case "PAST_7D":
+      return "r604800";
+    case "PAST_14D":
+      return "r1209600";
+    case "PAST_30D":
+      return "r2592000";
+    case "CUSTOM_RANGE":
+      if (daysBack <= 1) return "r86400";
+      if (daysBack <= 7) return "r604800";
+      return "r2592000";
+  }
+}
+
+function mapIndeedFromAge(dateFilterType: DateFilterType, daysBack: number): number {
+  switch (dateFilterType) {
+    case "PAST_24H":
+      return 1;
+    case "PAST_3D":
+      return 3;
+    case "PAST_7D":
+      return 7;
+    case "PAST_14D":
+      return 14;
+    case "PAST_30D":
+      return 30;
+    case "CUSTOM_RANGE":
+      if (daysBack <= 1) return 1;
+      if (daysBack <= 3) return 3;
+      if (daysBack <= 7) return 7;
+      if (daysBack <= 14) return 14;
+      return 30;
+  }
+}
+
+function mapNaukriShineAge(dateFilterType: DateFilterType, daysBack: number): number {
+  switch (dateFilterType) {
+    case "PAST_24H":
+      return 1;
+    case "PAST_3D":
+      return 3;
+    case "PAST_7D":
+      return 7;
+    case "PAST_14D":
+      return 15;
+    case "PAST_30D":
+      return 30;
+    case "CUSTOM_RANGE":
+      if (daysBack <= 1) return 1;
+      if (daysBack <= 3) return 3;
+      if (daysBack <= 7) return 7;
+      if (daysBack <= 15) return 15;
+      return 30;
+  }
+}
+
+function extractUrgencyText(raw: Record<string, unknown>): string {
+  const hay = [
+    raw.urgency,
+    raw.jobType,
+    raw.employmentType,
+    raw.title,
+    raw.jobTitle,
+    raw.description,
+    raw.descriptionText,
+    raw.snippet,
+  ]
+    .filter((v) => typeof v === "string")
+    .join(" ");
+
+  const cues: string[] = [];
+  if (/immediate\s*join/i.test(hay)) cues.push("Immediate joiner");
+  if (/walk-?\s*in/i.test(hay)) cues.push("Walk-in");
+  if (/urgent/i.test(hay)) cues.push("Urgent");
+  if (/multiple\s*(openings|positions|hiring)/i.test(hay)) cues.push("Multiple openings");
+  if (/asap/i.test(hay)) cues.push("ASAP");
+  return cues.join(", ");
+}
+
+function pickStr(obj: Record<string, unknown>, ...keys: string[]): string | null {
+  for (const k of keys) {
+    const val = obj[k];
+    if (typeof val === "string" && val.trim()) {
+      return val.trim();
+    }
+  }
+  return null;
+}
+
+function normalizeApifyRecord(
+  raw: Record<string, unknown>,
+  portal: string,
+  fallbackLocation: string
+): ApifyJobItem | null {
+  const companyName = pickStr(
+    raw,
+    "companyName",
+    "company",
+    "hiringOrganization",
+    "employerName",
+    "organizationName"
+  );
+  const jobTitle = pickStr(raw, "title", "jobTitle", "positionName", "role");
+  const jobUrl = pickStr(raw, "url", "jobUrl", "link", "applyUrl", "jobLink");
+
+  if (!companyName || !jobTitle || !jobUrl) return null;
+
+  const location =
+    pickStr(raw, "location", "formattedLocation", "city", "jobLocation") ||
+    fallbackLocation;
+
+  const rawDateVal =
+    (raw.postedAt as string | number | undefined) ??
+    (raw.publishedAt as string | number | undefined) ??
+    (raw.datePosted as string | number | undefined) ??
+    (raw.createdAt as string | number | undefined) ??
+    null;
+
+  const postedTimeframe = pickStr(
+    raw,
+    "postedTime",
+    "postedAgo",
+    "relativeTime",
+    "freshness",
+    "date"
+  );
+
+  const postedAt = parsePostedDate(rawDateVal, postedTimeframe);
+
+  const salaryText = pickStr(raw, "salary", "salaryText", "compensation", "ctc");
+  const jobPosterName = pickStr(
+    raw,
+    "posterFullName",
+    "jobPosterName",
+    "posterName",
+    "recruiterName",
+    "hiringManagerName"
+  );
+  const jobPosterProfileUrl = pickStr(
+    raw,
+    "posterProfileUrl",
+    "jobPosterProfileUrl",
+    "recruiterProfileUrl",
+    "hiringManagerUrl"
+  );
+
+  const companyWebsite = pickStr(raw, "companyWebsite", "companyUrl", "website");
+  const companyLinkedinUrl = pickStr(
+    raw,
+    "companyLinkedinUrl",
+    "companyProfileUrl",
+    "linkedinCompanyUrl"
+  );
+
+  const desc = pickStr(raw, "descriptionText", "description", "snippet");
+
+  return {
+    companyName,
+    companyWebsite,
+    companyLinkedinUrl,
+    jobTitle,
+    location,
+    portalSource: portal,
+    jobUrl,
+    descriptionSnippet: desc ? desc.slice(0, 500) : undefined,
+    urgencySignals: extractUrgencyText(raw),
+    postedTimeframe: postedTimeframe ?? (postedAt ? postedAt.toISOString().slice(0, 10) : null),
+    postedAt,
+    salaryText,
+    jobPosterName,
+    jobPosterProfileUrl,
+  };
+}
+
+function buildActorInputForPortal(
+  portal: string,
+  params: ApifyExtractionParams,
+  window: DateWindow
+): { actorId: string; input: Record<string, unknown> } {
+  const jobsLimit = params.jobsPerPortal ?? 25;
+  const rolesQuery = params.targetRoles.join(" OR ");
+  const primaryLocation = params.locations[0] || "India";
+
+  if (portal === "LinkedIn") {
+    const fTpr = mapLinkedInFpr(params.dateFilterType, window.daysBack);
+    const urls = params.targetRoles.flatMap((role) =>
+      params.locations.map(
+        (loc) =>
+          `https://www.linkedin.com/jobs/search/?keywords=${encodeURIComponent(
+            role
+          )}&location=${encodeURIComponent(loc)}&f_TPR=${fTpr}`
+      )
+    );
+    return {
+      actorId: DEFAULT_ACTORS.LinkedIn,
+      input: {
+        urls,
+        count: jobsLimit,
+        scrapeCompany: true,
+      },
+    };
+  }
+
+  if (portal === "Indeed") {
+    const fromAge = mapIndeedFromAge(params.dateFilterType, window.daysBack);
+    return {
+      actorId: DEFAULT_ACTORS.Indeed,
+      input: {
+        position: rolesQuery,
+        location: primaryLocation,
+        country: "IN",
+        fromAge,
+        maxItems: jobsLimit,
+        saveOnlyUniqueItems: true,
+      },
+    };
+  }
+
+  if (portal === "Naukri") {
+    const jobAge = mapNaukriShineAge(params.dateFilterType, window.daysBack);
+    return {
+      actorId: DEFAULT_ACTORS.Naukri,
+      input: {
+        keyword: rolesQuery,
+        location: params.locations.join(", "),
+        jobAge,
+        freshness: jobAge,
+        maxResults: jobsLimit,
+      },
+    };
+  }
+
+  // Shine
+  const jobAge = mapNaukriShineAge(params.dateFilterType, window.daysBack);
+  return {
+    actorId: DEFAULT_ACTORS.Shine,
+    input: {
+      keyword: rolesQuery,
+      location: params.locations.join(", "),
+      jobAge,
+      maxResults: jobsLimit,
+    },
+  };
+}
+
+/**
+ * Extracts date-filtered job postings across selected portals via Apify Actors,
+ * enforcing per-run USD cost caps and exact post-fetch date boundaries.
+ */
+export async function extractJobsViaApify(
+  params: ApifyExtractionParams
+): Promise<ApifyExtractionResult> {
+  const token = process.env.APIFY_API_TOKEN?.trim();
+  if (!token) {
+    return {
+      jobs: [],
+      warnings: [
+        "APIFY_API_TOKEN is not configured. Skipping Apify multi-portal scraping.",
+      ],
+      skippedDueToMissingToken: true,
+      filteredOutByDate: 0,
+    };
+  }
+
+  const client = new ApifyClient({ token });
+  const window = resolveDateWindow(
+    params.dateFilterType,
+    params.customStartDate,
+    params.customEndDate
+  );
+
+  const portals = params.portals.length > 0 ? params.portals : ["LinkedIn", "Indeed"];
+  const maxChargeUsd = params.maxChargeUsd ?? 0.25;
+  const fallbackLocation = params.locations.join(", ") || "India";
+
+  const portalResults = await Promise.allSettled(
+    portals.map(async (portal) => {
+      const { actorId, input } = buildActorInputForPortal(portal, params, window);
+      const run = await client.actor(actorId).call(input, {
+        maxTotalChargeUsd: maxChargeUsd,
+      });
+
+      if (!run?.defaultDatasetId) {
+        return { portal, items: [] as ApifyJobItem[], filteredCount: 0 };
+      }
+
+      const { items } = await client.dataset(run.defaultDatasetId).listItems({
+        limit: params.jobsPerPortal ?? 25,
+      });
+
+      const normalized: ApifyJobItem[] = [];
+      let filteredCount = 0;
+
+      for (const rawItem of items) {
+        const mapped = normalizeApifyRecord(
+          rawItem as Record<string, unknown>,
+          portal,
+          fallbackLocation
+        );
+        if (!mapped) continue;
+
+        if (!isWithinDateWindow(mapped.postedAt, window)) {
+          filteredCount += 1;
+          continue;
+        }
+        normalized.push(mapped);
+      }
+
+      return { portal, items: normalized, filteredCount };
+    })
+  );
+
+  const jobs: ApifyJobItem[] = [];
+  const warnings: string[] = [];
+  let filteredOutByDate = 0;
+
+  portalResults.forEach((res, idx) => {
+    const portalName = portals[idx];
+    if (res.status === "fulfilled") {
+      jobs.push(...res.value.items);
+      filteredOutByDate += res.value.filteredCount;
+    } else {
+      const reason =
+        res.reason instanceof Error ? res.reason.message : String(res.reason);
+      warnings.push(`${portalName} Apify extraction failed: ${reason}`);
+    }
+  });
+
+  return {
+    jobs,
+    warnings,
+    skippedDueToMissingToken: false,
+    filteredOutByDate,
+  };
+}

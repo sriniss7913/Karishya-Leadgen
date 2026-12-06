@@ -1,0 +1,67 @@
+import { Queue } from "bullmq";
+import { getRedisConnection } from "@/lib/redis";
+import { executeSearchRun } from "@/services/pipelineRunner";
+
+export const PIPELINE_QUEUE_NAME = "lead-discovery-pipeline";
+
+export interface PipelineJobData {
+  searchRunId: string;
+  model?: string;
+}
+
+const globalForQueue = globalThis as unknown as {
+  karishyaQueue?: Queue<PipelineJobData>;
+};
+
+export function getPipelineQueue(): Queue<PipelineJobData> {
+  if (!globalForQueue.karishyaQueue) {
+    globalForQueue.karishyaQueue = new Queue<PipelineJobData>(
+      PIPELINE_QUEUE_NAME,
+      {
+        connection: getRedisConnection(),
+        defaultJobOptions: {
+          attempts: 2,
+          backoff: { type: "exponential", delay: 3000 },
+          removeOnComplete: 50,
+          removeOnFail: 50,
+        },
+      }
+    );
+  }
+  return globalForQueue.karishyaQueue;
+}
+
+/**
+ * Enqueues a SearchRun onto BullMQ/Redis; falls back to async in-process execution
+ * if Redis is unavailable in local dev.
+ */
+export async function enqueueSearchRun(
+  searchRunId: string,
+  model?: string
+): Promise<{ queuedVia: "bullmq" | "in_process" }> {
+  try {
+    const redis = getRedisConnection();
+    if (redis.status === "wait") {
+      await Promise.race([
+        redis.connect(),
+        new Promise((_, reject) =>
+          setTimeout(() => reject(new Error("Redis connect timeout")), 2500)
+        ),
+      ]);
+    }
+    const queue = getPipelineQueue();
+    await queue.add("run-discovery", { searchRunId, model }, { jobId: searchRunId });
+    return { queuedVia: "bullmq" };
+  } catch (err) {
+    console.warn(
+      "[Queue] Redis/BullMQ unavailable, falling back to async in-process execution:",
+      err instanceof Error ? err.message : err
+    );
+    setImmediate(() => {
+      void executeSearchRun(searchRunId, model).catch((runErr) => {
+        console.error("[InProcessFallback] SearchRun failed:", runErr);
+      });
+    });
+    return { queuedVia: "in_process" };
+  }
+}

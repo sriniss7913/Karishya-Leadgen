@@ -1,0 +1,174 @@
+import { NextRequest, NextResponse } from "next/server";
+import { DateFilterType, SearchRunStatus } from "@prisma/client";
+import { prisma } from "@/lib/prisma";
+import { computeQueryHash } from "@/lib/dateFilter";
+import { enqueueSearchRun } from "@/lib/queue";
+
+export const dynamic = "force-dynamic";
+
+interface RunDiscoveryBody {
+  targetRoles?: string[];
+  locations?: string[];
+  portals?: string[];
+  excludeConsultancies?: boolean;
+  dateFilterType?: DateFilterType;
+  customStartDate?: string | null;
+  customEndDate?: string | null;
+  jobsPerPortal?: number;
+  maxChargeUsd?: number;
+  model?: string;
+  forceRefresh?: boolean;
+  campaignId?: string;
+}
+
+const SIX_HOURS_MS = 6 * 60 * 60 * 1000;
+
+export async function POST(req: NextRequest) {
+  let body: RunDiscoveryBody;
+  try {
+    body = (await req.json()) as RunDiscoveryBody;
+  } catch {
+    return NextResponse.json(
+      { error: "Invalid JSON request body." },
+      { status: 400 }
+    );
+  }
+
+  const targetRoles = Array.isArray(body.targetRoles)
+    ? body.targetRoles.map((r) => String(r).trim()).filter(Boolean)
+    : [];
+  const locations = Array.isArray(body.locations)
+    ? body.locations.map((l) => String(l).trim()).filter(Boolean)
+    : [];
+  const portals = Array.isArray(body.portals)
+    ? body.portals.map((p) => String(p).trim()).filter(Boolean)
+    : ["LinkedIn", "Naukri", "Shine", "Indeed"];
+  const excludeConsultancies =
+    body.excludeConsultancies !== undefined
+      ? Boolean(body.excludeConsultancies)
+      : true;
+
+  const validDateFilters = Object.values(DateFilterType);
+  const dateFilterType =
+    body.dateFilterType && validDateFilters.includes(body.dateFilterType)
+      ? body.dateFilterType
+      : DateFilterType.PAST_7D;
+
+  const jobsPerPortal =
+    body.jobsPerPortal === 50 || body.jobsPerPortal === 25
+      ? body.jobsPerPortal
+      : 25;
+  const maxChargeUsd =
+    typeof body.maxChargeUsd === "number" && body.maxChargeUsd > 0
+      ? Math.min(5, body.maxChargeUsd)
+      : jobsPerPortal === 50
+      ? 0.5
+      : 0.25;
+
+  if (targetRoles.length === 0 || locations.length === 0 || portals.length === 0) {
+    return NextResponse.json(
+      {
+        error:
+          "Please provide at least one target role, one location, and one job portal.",
+      },
+      { status: 400 }
+    );
+  }
+
+  if (
+    dateFilterType === DateFilterType.CUSTOM_RANGE &&
+    !body.customStartDate
+  ) {
+    return NextResponse.json(
+      { error: "Custom Date Range requires a From date." },
+      { status: 400 }
+    );
+  }
+
+  const queryHash = computeQueryHash({
+    targetRoles,
+    locations,
+    portals,
+    excludeConsultancies,
+    dateFilterType,
+    customStartDate: body.customStartDate ?? null,
+    customEndDate: body.customEndDate ?? null,
+    jobsPerPortal,
+  });
+
+  try {
+    // 6-hour duplicate search cache check
+    if (!body.forceRefresh) {
+      const sixHoursAgo = new Date(Date.now() - SIX_HOURS_MS);
+      const cachedRun = await prisma.searchRun.findFirst({
+        where: {
+          queryHash,
+          status: SearchRunStatus.COMPLETED,
+          completedAt: { gte: sixHoursAgo },
+        },
+        orderBy: { completedAt: "desc" },
+      });
+
+      if (cachedRun) {
+        return NextResponse.json({
+          searchRunId: cachedRun.id,
+          cached: true,
+          searchRun: cachedRun,
+        });
+      }
+    }
+
+    const customStartDate = body.customStartDate
+      ? new Date(body.customStartDate)
+      : null;
+    const customEndDate = body.customEndDate ? new Date(body.customEndDate) : null;
+
+    const searchRun = await prisma.searchRun.create({
+      data: {
+        campaignId: body.campaignId ?? null,
+        targetRoles,
+        locations,
+        portals,
+        excludeConsultancies,
+        jobsPerPortal,
+        queryHash,
+        dateFilterType,
+        customStartDate:
+          customStartDate && !Number.isNaN(customStartDate.getTime())
+            ? customStartDate
+            : null,
+        customEndDate:
+          customEndDate && !Number.isNaN(customEndDate.getTime())
+            ? customEndDate
+            : null,
+        maxChargeUsd,
+        status: SearchRunStatus.QUEUED,
+        progressPercent: 5,
+        statusMessage: "Queued for multi-portal extraction...",
+      },
+    });
+
+    const queueInfo = await enqueueSearchRun(searchRun.id, body.model);
+
+    return NextResponse.json(
+      {
+        searchRunId: searchRun.id,
+        cached: false,
+        queuedVia: queueInfo.queuedVia,
+        searchRun,
+      },
+      { status: 202 }
+    );
+  } catch (err) {
+    console.error("POST /api/discovery/run failed:", err);
+    return NextResponse.json(
+      {
+        error:
+          err instanceof Error
+            ? err.message
+            : "Failed to enqueue discovery search run.",
+      },
+      { status: 500 }
+    );
+  }
+}

@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { DEFAULT_GEMINI_MODEL, GEMINI_FLASH_MODELS } from "@/lib/utils";
+import { GEMINI_FLASH_MODELS } from "@/lib/utils";
 
 export const dynamic = "force-dynamic";
 
@@ -9,6 +9,9 @@ export async function GET() {
   const geminiConfigured = Boolean(
     apiKey && apiKey !== "your-gemini-api-key-here"
   );
+  const apifyConfigured = Boolean(process.env.APIFY_API_TOKEN?.trim());
+  const apolloConfigured = Boolean(process.env.APOLLO_API_KEY?.trim());
+  const redisConfigured = Boolean(process.env.REDIS_URL?.trim());
 
   let databaseConnected = false;
   try {
@@ -22,7 +25,10 @@ export async function GET() {
     ok: databaseConnected,
     databaseConnected,
     geminiConfigured,
-    model: DEFAULT_GEMINI_MODEL,
+    apifyConfigured,
+    apolloConfigured,
+    redisConfigured,
+    model: "gemini-2.5-flash",
     supportedModels: GEMINI_FLASH_MODELS,
   });
 }

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { DateFilterType } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 
 export const dynamic = "force-dynamic";
@@ -24,6 +25,7 @@ export async function POST(req: NextRequest) {
     targetRoles?: string[];
     locations?: string[];
     portals?: string[];
+    dateFilterType?: DateFilterType;
     isActive?: boolean;
   };
   try {
@@ -43,6 +45,12 @@ export async function POST(req: NextRequest) {
     ? body.portals.map((p) => String(p).trim()).filter(Boolean)
     : ["LinkedIn", "Naukri", "Shine", "Indeed"];
 
+  const dateFilterType =
+    body.dateFilterType &&
+    Object.values(DateFilterType).includes(body.dateFilterType)
+      ? body.dateFilterType
+      : DateFilterType.PAST_7D;
+
   if (!name || targetRoles.length === 0 || locations.length === 0) {
     return NextResponse.json(
       { error: "Campaign name, target roles, and locations are required." },
@@ -57,6 +65,7 @@ export async function POST(req: NextRequest) {
         targetRoles,
         locations,
         portals,
+        dateFilterType,
         isActive: body.isActive ?? true,
       },
     });

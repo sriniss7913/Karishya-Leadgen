@@ -14,8 +14,10 @@ import {
   Mail,
   MapPin,
   MessageCircle,
+  Phone,
   RefreshCw,
   Send,
+  ShieldCheck,
   Sparkles,
   UserCheck,
   X,
@@ -56,6 +58,7 @@ export function LeadDossierDrawer({
   const [isEnriching, setIsEnriching] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
   const [isBlacklisting, setIsBlacklisting] = useState(false);
+  const [revealingDmId, setRevealingDmId] = useState<string | null>(null);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [atsExportJson, setAtsExportJson] = useState<string | null>(null);
 
@@ -66,6 +69,29 @@ export function LeadDossierDrawer({
       setAtsExportJson(null);
     }
   }, [lead]);
+
+  // Auto-poll lead when any decision maker has PENDING_WEBHOOK phone reveal
+  useEffect(() => {
+    if (!lead) return;
+    const hasPending = lead.decisionMakers.some(
+      (dm) => dm.phoneRevealStatus === "PENDING_WEBHOOK"
+    );
+    if (!hasPending) return;
+
+    const timer = setInterval(async () => {
+      try {
+        const res = await fetch(`/api/leads/${lead.id}`);
+        const data = await res.json();
+        if (res.ok && data.lead) {
+          onLeadUpdated(data.lead);
+        }
+      } catch {
+        // Ignore transient poll errors
+      }
+    }, 3000);
+
+    return () => clearInterval(timer);
+  }, [lead, onLeadUpdated]);
 
   if (!lead) return null;
 
@@ -143,9 +169,15 @@ export function LeadDossierDrawer({
       if (data.lead) {
         onLeadUpdated(data.lead);
         setPitchDraft(data.lead.outreachPitch || "");
-        setActionNotice(
-          `Enrichment complete (+${data.decisionMakersAdded} contact(s), Score: ${data.leadScore}/100).`
-        );
+        if (data.warning) {
+          setActionNotice(data.warning);
+        } else if (data.cached) {
+          setActionNotice("Used cached Apollo enrichment (<30 days old).");
+        } else {
+          setActionNotice(
+            `Apollo enrichment complete (+${data.decisionMakersAdded} contact(s), Score: ${data.leadScore}/100).`
+          );
+        }
       }
     } catch (err) {
       setActionNotice(
@@ -153,6 +185,40 @@ export function LeadDossierDrawer({
       );
     } finally {
       setIsEnriching(false);
+    }
+  };
+
+  const handleRevealPhone = async (decisionMakerId: string) => {
+    setRevealingDmId(decisionMakerId);
+    setActionNotice(null);
+    try {
+      const res = await fetch(`/api/leads/${lead.id}/reveal-phone`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ decisionMakerId }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || "Failed to request phone reveal.");
+      }
+      if (data.lead) {
+        onLeadUpdated(data.lead);
+      }
+      if (data.warning) {
+        setActionNotice(data.warning);
+      } else if (data.status === "REVEALED") {
+        setActionNotice("Phone / WhatsApp number revealed and saved.");
+      } else {
+        setActionNotice(
+          "Fetching phone number asynchronously via Apollo webhook..."
+        );
+      }
+    } catch (err) {
+      setActionNotice(
+        err instanceof Error ? err.message : "Failed to reveal phone number."
+      );
+    } finally {
+      setRevealingDmId(null);
     }
   };
 
@@ -293,8 +359,27 @@ export function LeadDossierDrawer({
                           <MapPin className="h-3 w-3" />
                           {job.location}
                         </span>
-                        {job.postedTimeframe && (
+                        {job.postedAt ? (
+                          <span className="font-medium text-slate-700">
+                            • Posted{" "}
+                            {new Date(job.postedAt).toLocaleDateString("en-IN", {
+                              day: "numeric",
+                              month: "short",
+                              year: "numeric",
+                            })}
+                          </span>
+                        ) : job.postedTimeframe ? (
                           <span>• {job.postedTimeframe}</span>
+                        ) : null}
+                        {job.salaryText && (
+                          <span className="text-emerald-700 font-medium">
+                            • {job.salaryText}
+                          </span>
+                        )}
+                        {job.jobPosterName && (
+                          <span className="text-indigo-700 font-medium">
+                            • Poster: {job.jobPosterName}
+                          </span>
                         )}
                         <span className="text-[11px] text-slate-400">
                           • Discovered {formatRelativeDate(job.discoveredAt)}
@@ -342,7 +427,7 @@ export function LeadDossierDrawer({
                 ) : (
                   <RefreshCw className="h-3.5 w-3.5" />
                 )}
-                Re-enrich via Gemini
+                Enrich via Apollo
               </button>
             </div>
 
@@ -350,9 +435,9 @@ export function LeadDossierDrawer({
               <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-4 text-center text-xs text-slate-500">
                 No HR contacts enriched yet. Click{" "}
                 <span className="font-semibold text-slate-700">
-                  Re-enrich via Gemini
+                  Enrich via Apollo
                 </span>{" "}
-                to run a Google Search contact waterfall.
+                to search HR/Talent Acquisition contacts and validate MX records.
               </div>
             ) : (
               <div className="space-y-2.5">
@@ -387,15 +472,36 @@ export function LeadDossierDrawer({
                       </div>
 
                       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                        <div className="flex items-center justify-between rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs">
-                          <span className="truncate text-slate-700 font-mono">
-                            {dm.email || "No direct email found"}
-                          </span>
+                        <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="truncate text-slate-700 font-mono">
+                              {dm.email || "No direct email found"}
+                            </span>
+                            {dm.email && dm.emailStatus && (
+                              <span
+                                className={cn(
+                                  "inline-flex shrink-0 items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-semibold border",
+                                  dm.emailStatus === "verified"
+                                    ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                                    : dm.emailStatus === "mx_valid"
+                                    ? "bg-sky-50 text-sky-700 border-sky-200"
+                                    : "bg-slate-100 text-slate-500 border-slate-200"
+                                )}
+                              >
+                                <ShieldCheck className="h-2.5 w-2.5" />
+                                {dm.emailStatus === "verified"
+                                  ? "Verified"
+                                  : dm.emailStatus === "mx_valid"
+                                  ? "MX Valid"
+                                  : "Unverified"}
+                              </span>
+                            )}
+                          </div>
                           {dm.email && (
                             <button
                               type="button"
                               onClick={() => handleCopy(dm.email!, `email-${dm.id}`)}
-                              className="ml-2 shrink-0 text-slate-400 hover:text-indigo-600"
+                              className="shrink-0 text-slate-400 hover:text-indigo-600"
                               title="Copy email"
                             >
                               {copiedKey === `email-${dm.id}` ? (
@@ -407,24 +513,45 @@ export function LeadDossierDrawer({
                           )}
                         </div>
 
-                        <div className="flex items-center justify-between rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs">
-                          <span className="truncate text-slate-700 font-mono">
-                            {dm.phoneOrWhatsapp || "No phone/WhatsApp found"}
-                          </span>
-                          {dm.phoneOrWhatsapp && (
+                        <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs">
+                          {dm.phoneOrWhatsapp ? (
+                            <>
+                              <span className="truncate text-slate-700 font-mono">
+                                {dm.phoneOrWhatsapp}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleCopy(dm.phoneOrWhatsapp!, `phone-${dm.id}`)
+                                }
+                                className="shrink-0 text-slate-400 hover:text-indigo-600"
+                                title="Copy phone"
+                              >
+                                {copiedKey === `phone-${dm.id}` ? (
+                                  <Check className="h-3.5 w-3.5 text-emerald-600" />
+                                ) : (
+                                  <Copy className="h-3.5 w-3.5" />
+                                )}
+                              </button>
+                            </>
+                          ) : dm.phoneRevealStatus === "PENDING_WEBHOOK" ? (
+                            <span className="inline-flex items-center gap-1.5 text-amber-700 font-medium">
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                              Fetching phone...
+                            </span>
+                          ) : (
                             <button
                               type="button"
-                              onClick={() =>
-                                handleCopy(dm.phoneOrWhatsapp!, `phone-${dm.id}`)
-                              }
-                              className="ml-2 shrink-0 text-slate-400 hover:text-indigo-600"
-                              title="Copy phone"
+                              onClick={() => void handleRevealPhone(dm.id)}
+                              disabled={revealingDmId === dm.id}
+                              className="inline-flex w-full items-center justify-center gap-1.5 rounded bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 border border-emerald-200 hover:bg-emerald-100 disabled:opacity-60"
                             >
-                              {copiedKey === `phone-${dm.id}` ? (
-                                <Check className="h-3.5 w-3.5 text-emerald-600" />
+                              {revealingDmId === dm.id ? (
+                                <Loader2 className="h-3 w-3 animate-spin" />
                               ) : (
-                                <Copy className="h-3.5 w-3.5" />
+                                <Phone className="h-3 w-3" />
                               )}
+                              Reveal Phone / WhatsApp
                             </button>
                           )}
                         </div>

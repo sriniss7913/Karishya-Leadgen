@@ -1,6 +1,8 @@
 import cron, { type ScheduledTask } from "node-cron";
+import { SearchRunStatus } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
-import { runDiscoveryAndEnrichmentPipeline } from "@/services/geminiLeadAgent";
+import { computeQueryHash } from "@/lib/dateFilter";
+import { enqueueSearchRun } from "@/lib/queue";
 
 const globalForCron = globalThis as unknown as {
   karishyaCronTask?: ScheduledTask;
@@ -8,16 +10,11 @@ const globalForCron = globalThis as unknown as {
 };
 
 /**
- * Executes all active SearchCampaigns sequentially.
+ * Enqueues all active SearchCampaigns onto the BullMQ discovery pipeline.
  */
 export async function runActiveCampaignsJob(): Promise<void> {
   if (globalForCron.karishyaCronRunning) {
-    console.log("[Cron] Previous discovery job still running, skipping cycle.");
-    return;
-  }
-
-  if (!process.env.GEMINI_API_KEY || process.env.GEMINI_API_KEY === "your-gemini-api-key-here") {
-    console.log("[Cron] GEMINI_API_KEY not configured, skipping scheduled campaign run.");
+    console.log("[Cron] Previous discovery cycle still running, skipping.");
     return;
   }
 
@@ -32,27 +29,40 @@ export async function runActiveCampaignsJob(): Promise<void> {
       return;
     }
 
-    console.log(`[Cron] Running ${activeCampaigns.length} active search campaign(s)...`);
+    console.log(`[Cron] Enqueuing ${activeCampaigns.length} active search campaign(s)...`);
 
     for (const campaign of activeCampaigns) {
       try {
-        const result = await runDiscoveryAndEnrichmentPipeline({
+        const queryHash = computeQueryHash({
           targetRoles: campaign.targetRoles,
           locations: campaign.locations,
           portals: campaign.portals,
           excludeConsultancies: true,
+          dateFilterType: campaign.dateFilterType,
+          jobsPerPortal: 25,
         });
 
-        await prisma.searchCampaign.update({
-          where: { id: campaign.id },
-          data: { lastRunAt: new Date() },
+        const run = await prisma.searchRun.create({
+          data: {
+            campaignId: campaign.id,
+            targetRoles: campaign.targetRoles,
+            locations: campaign.locations,
+            portals: campaign.portals,
+            excludeConsultancies: true,
+            jobsPerPortal: 25,
+            queryHash,
+            dateFilterType: campaign.dateFilterType,
+            maxChargeUsd: 0.25,
+            status: SearchRunStatus.QUEUED,
+            progressPercent: 5,
+            statusMessage: `Scheduled run for "${campaign.name}"`,
+          },
         });
 
-        console.log(
-          `[Cron] Campaign "${campaign.name}" complete: +${result.companiesUpserted} companies, ${result.companiesEnriched} enriched.`
-        );
+        await enqueueSearchRun(run.id);
+        console.log(`[Cron] Enqueued SearchRun ${run.id} for "${campaign.name}".`);
       } catch (err) {
-        console.error(`[Cron] Campaign "${campaign.name}" failed:`, err);
+        console.error(`[Cron] Failed to enqueue "${campaign.name}":`, err);
       }
     }
   } finally {
@@ -61,14 +71,13 @@ export async function runActiveCampaignsJob(): Promise<void> {
 }
 
 /**
- * Initializes daily background discovery schedule (09:00 AM IST / server time).
+ * Initializes daily background discovery schedule (09:00 AM server time).
  */
 export function startCronScheduler(): void {
   if (globalForCron.karishyaCronTask) {
     return;
   }
 
-  // Run daily at 09:00 AM
   globalForCron.karishyaCronTask = cron.schedule("0 9 * * *", () => {
     void runActiveCampaignsJob();
   });

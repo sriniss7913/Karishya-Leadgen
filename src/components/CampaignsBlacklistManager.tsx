@@ -10,7 +10,11 @@ import {
   RotateCcw,
   Trash2,
 } from "lucide-react";
-import type { CompanyLeadDTO, SearchCampaignDTO } from "@/types/leads";
+import type {
+  CompanyLeadDTO,
+  DateFilterType,
+  SearchCampaignDTO,
+} from "@/types/leads";
 import { ChipInput } from "@/components/ChipInput";
 import { PortalBadge } from "@/components/PortalBadge";
 import { PORTAL_OPTIONS, cn, formatRelativeDate } from "@/lib/utils";
@@ -41,6 +45,8 @@ export function CampaignsBlacklistManager({
     "Shine",
     "Indeed",
   ]);
+  const [dateFilterType, setDateFilterType] =
+    useState<DateFilterType>("PAST_7D");
   const [isActive, setIsActive] = useState(true);
 
   const [isCreating, setIsCreating] = useState(false);
@@ -77,6 +83,7 @@ export function CampaignsBlacklistManager({
           targetRoles,
           locations,
           portals,
+          dateFilterType,
           isActive,
         }),
       });
@@ -115,7 +122,9 @@ export function CampaignsBlacklistManager({
       if (!res.ok) throw new Error(data.error || "Campaign run failed.");
       setBanner({
         type: "ok",
-        text: `Campaign "${c.name}" finished: +${data.result?.companiesUpserted ?? 0} companies, ${data.result?.companiesEnriched ?? 0} enriched.`,
+        text: `Campaign "${c.name}" queued on BullMQ worker (Run ${String(
+          data.searchRunId || ""
+        ).slice(0, 8)}). Leads will appear in the Inbox automatically.`,
       });
       await onRefresh();
     } catch (err) {
@@ -236,7 +245,25 @@ export function CampaignsBlacklistManager({
           </div>
         </div>
 
-        <div className="flex justify-end">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <label className="text-xs font-semibold text-slate-600">
+              Time Window:
+            </label>
+            <select
+              value={dateFilterType}
+              onChange={(e) =>
+                setDateFilterType(e.target.value as DateFilterType)
+              }
+              className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 focus:border-indigo-500 focus:outline-none"
+            >
+              <option value="PAST_24H">Past 24 Hours</option>
+              <option value="PAST_3D">Past 3 Days</option>
+              <option value="PAST_7D">Past 7 Days</option>
+              <option value="PAST_14D">Past 14 Days</option>
+              <option value="PAST_30D">Past 30 Days</option>
+            </select>
+          </div>
           <button
             type="submit"
             disabled={isCreating}
@@ -301,6 +328,9 @@ export function CampaignsBlacklistManager({
                     {c.portals.map((p) => (
                       <PortalBadge key={p} portal={p} size="xs" />
                     ))}
+                    <span className="rounded-md bg-slate-100 px-1.5 py-0.5 text-[10px] font-mono text-slate-600">
+                      {c.dateFilterType.replace(/_/g, " ")}
+                    </span>
                     <span className="text-[11px] text-slate-400 ml-1">
                       Last run: {formatRelativeDate(c.lastRunAt)}
                     </span>

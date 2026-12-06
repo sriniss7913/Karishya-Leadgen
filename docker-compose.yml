@@ -16,6 +16,19 @@ services:
       timeout: 5s
       retries: 10
 
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    expose:
+      - "6379"
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
   app:
     build:
       context: .
@@ -24,6 +37,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      redis:
+        condition: service_healthy
     expose:
       - "3000"
     environment:
@@ -31,8 +46,16 @@ services:
       PORT: 3000
       HOSTNAME: 0.0.0.0
       APP_URL: ${SERVICE_URL_APP_3000:-http://localhost:3000}
+      NEXT_PUBLIC_APP_URL: ${NEXT_PUBLIC_APP_URL:-${SERVICE_URL_APP_3000:-http://localhost:3000}}
       DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-karishya_leads}?schema=public
+      REDIS_URL: redis://redis:6379
       GEMINI_API_KEY: ${GEMINI_API_KEY:-your-gemini-api-key-here}
+      APIFY_API_TOKEN: ${APIFY_API_TOKEN:-}
+      APIFY_LINKEDIN_ACTOR: ${APIFY_LINKEDIN_ACTOR:-curious_coder/linkedin-jobs-scraper}
+      APIFY_INDEED_ACTOR: ${APIFY_INDEED_ACTOR:-misceres/indeed-scraper}
+      APIFY_NAUKRI_ACTOR: ${APIFY_NAUKRI_ACTOR:-naukri-scraper/naukri-jobs-scraper}
+      APIFY_SHINE_ACTOR: ${APIFY_SHINE_ACTOR:-shine-scraper/shine-jobs-scraper}
+      APOLLO_API_KEY: ${APOLLO_API_KEY:-}
     healthcheck:
       test:
         [
@@ -46,5 +69,31 @@ services:
       retries: 5
       start_period: 40s
 
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      app:
+        condition: service_healthy
+    command: ["npx", "tsx", "src/workers/leadPipelineWorker.ts"]
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-karishya_leads}?schema=public
+      REDIS_URL: redis://redis:6379
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-your-gemini-api-key-here}
+      APIFY_API_TOKEN: ${APIFY_API_TOKEN:-}
+      APIFY_LINKEDIN_ACTOR: ${APIFY_LINKEDIN_ACTOR:-curious_coder/linkedin-jobs-scraper}
+      APIFY_INDEED_ACTOR: ${APIFY_INDEED_ACTOR:-misceres/indeed-scraper}
+      APIFY_NAUKRI_ACTOR: ${APIFY_NAUKRI_ACTOR:-naukri-scraper/naukri-jobs-scraper}
+      APIFY_SHINE_ACTOR: ${APIFY_SHINE_ACTOR:-shine-scraper/shine-jobs-scraper}
+      APOLLO_API_KEY: ${APOLLO_API_KEY:-}
+
 volumes:
   pgdata:
+  redisdata:

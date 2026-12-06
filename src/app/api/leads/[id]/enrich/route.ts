@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { enrichCompanyLead, GeminiAgentError } from "@/services/geminiLeadAgent";
+import { enrichCompanyViaApollo } from "@/services/apolloEnrichment";
 
 export const dynamic = "force-dynamic";
 
@@ -8,18 +8,11 @@ type RouteContext = {
   params: Promise<{ id: string }>;
 };
 
-export async function POST(req: NextRequest, context: RouteContext) {
+export async function POST(_req: NextRequest, context: RouteContext) {
   const { id } = await context.params;
-  let model: string | undefined;
-  try {
-    const body = (await req.json()) as { model?: string };
-    model = body?.model;
-  } catch {
-    // Optional JSON body
-  }
 
   try {
-    const result = await enrichCompanyLead(id, { model });
+    const result = await enrichCompanyViaApollo(id, { force: true });
     const lead = await prisma.companyLead.findUnique({
       where: { id },
       include: {
@@ -30,15 +23,13 @@ export async function POST(req: NextRequest, context: RouteContext) {
 
     return NextResponse.json({ ...result, lead });
   } catch (err) {
-    if (err instanceof GeminiAgentError) {
-      return NextResponse.json(
-        { error: err.message, code: err.code },
-        { status: err.statusCode }
-      );
-    }
+    console.error("POST /api/leads/[id]/enrich failed:", err);
     return NextResponse.json(
       {
-        error: err instanceof Error ? err.message : "Failed to enrich company lead.",
+        error:
+          err instanceof Error
+            ? err.message
+            : "Failed to enrich company lead via Apollo.",
       },
       { status: 500 }
     );

@@ -5,6 +5,28 @@ export type LeadStatus =
   | "CONVERTED_TO_CLIENT"
   | "REJECTED";
 
+export type DateFilterType =
+  | "PAST_24H"
+  | "PAST_3D"
+  | "PAST_7D"
+  | "PAST_14D"
+  | "PAST_30D"
+  | "CUSTOM_RANGE";
+
+export type SearchRunStatus =
+  | "QUEUED"
+  | "SCRAPING_PORTALS"
+  | "AI_FILTERING"
+  | "ENRICHING_CONTACTS"
+  | "COMPLETED"
+  | "FAILED";
+
+export type PhoneRevealStatus =
+  | "NOT_REQUESTED"
+  | "PENDING_WEBHOOK"
+  | "REVEALED"
+  | "UNAVAILABLE";
+
 export interface JobSignalDTO {
   id: string;
   companyLeadId: string;
@@ -14,6 +36,10 @@ export interface JobSignalDTO {
   jobUrl: string;
   urgencySignals: string;
   postedTimeframe: string | null;
+  postedAt: string | null;
+  salaryText: string | null;
+  jobPosterName: string | null;
+  jobPosterProfileUrl: string | null;
   discoveredAt: string;
 }
 
@@ -23,8 +49,11 @@ export interface DecisionMakerDTO {
   fullName: string;
   designation: string;
   email: string | null;
+  emailStatus: string | null;
   phoneOrWhatsapp: string | null;
+  phoneRevealStatus: PhoneRevealStatus;
   linkedinProfileUrl: string | null;
+  apolloPersonId: string | null;
   confidenceNote: string;
   createdAt: string;
 }
@@ -34,6 +63,8 @@ export interface CompanyLeadDTO {
   companyName: string;
   normalizedName: string;
   website: string | null;
+  domain: string | null;
+  linkedinUrl: string | null;
   industry: string | null;
   companySize: string | null;
   isConsultancy: boolean;
@@ -41,6 +72,7 @@ export interface CompanyLeadDTO {
   leadScore: number;
   status: LeadStatus;
   outreachPitch: string;
+  lastEnrichedAt: string | null;
   createdAt: string;
   updatedAt: string;
   jobSignals: JobSignalDTO[];
@@ -53,9 +85,37 @@ export interface SearchCampaignDTO {
   targetRoles: string[];
   locations: string[];
   portals: string[];
+  dateFilterType: DateFilterType;
   isActive: boolean;
   lastRunAt: string | null;
   createdAt: string;
+}
+
+export interface SearchRunDTO {
+  id: string;
+  campaignId: string | null;
+  targetRoles: string[];
+  locations: string[];
+  portals: string[];
+  excludeConsultancies: boolean;
+  jobsPerPortal: number;
+  queryHash: string;
+  dateFilterType: DateFilterType;
+  customStartDate: string | null;
+  customEndDate: string | null;
+  maxChargeUsd: number;
+  status: SearchRunStatus;
+  progressPercent: number;
+  statusMessage: string;
+  jobsFound: number;
+  consultanciesFiltered: number;
+  companiesUpserted: number;
+  companiesEnriched: number;
+  warnings: string[];
+  errorMessage: string | null;
+  createdAt: string;
+  updatedAt: string;
+  completedAt: string | null;
 }
 
 export interface KpiStatsDTO {

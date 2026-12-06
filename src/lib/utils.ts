@@ -36,21 +36,21 @@ export type LeadStatusType = (typeof STATUS_OPTIONS)[number];
 
 export const GEMINI_FLASH_MODELS = [
   {
+    id: "gemini-2.5-flash",
+    label: "Gemini 2.5 Flash (Qualification Default)",
+  },
+  {
     id: "gemini-3.5-flash",
-    label: "Gemini 3.5 Flash (Fast - Recommended)",
+    label: "Gemini 3.5 Flash",
   },
   {
     id: "gemini-3.8-flash",
-    label: "Gemini 3.8 Flash (Deep Reasoning)",
-  },
-  {
-    id: "gemini-2.5-flash",
-    label: "Gemini 2.5 Flash (Legacy)",
+    label: "Gemini 3.8 Flash",
   },
 ] as const;
 
 export type GeminiFlashModelId = (typeof GEMINI_FLASH_MODELS)[number]["id"];
-export const DEFAULT_GEMINI_MODEL: GeminiFlashModelId = "gemini-3.5-flash";
+export const DEFAULT_GEMINI_MODEL: GeminiFlashModelId = "gemini-2.5-flash";
 
 export function resolveGeminiModel(input?: string | null): GeminiFlashModelId {
   const matched = GEMINI_FLASH_MODELS.find((m) => m.id === input);
