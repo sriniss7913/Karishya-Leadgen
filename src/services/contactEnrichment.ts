@@ -785,7 +785,6 @@ export async function runTier2ApifyProfileEnrichment(
     const run = await client.actor(APIFY_PROFILE_ACTOR).call(
       {
         profileUrls: linkedinUrls,
-        urls: linkedinUrls.map((url) => ({ url })),
       },
       { maxTotalChargeUsd: 0.1 }
     );

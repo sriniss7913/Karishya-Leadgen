@@ -273,7 +273,7 @@ function buildActorInputForPortal(
       actorId: DEFAULT_ACTORS.LinkedIn,
       input: {
         urls,
-        count: jobsLimit,
+        limitPerSource: jobsLimit,
         scrapeCompany: true,
       },
     };
@@ -281,15 +281,20 @@ function buildActorInputForPortal(
 
   if (portal === "Indeed") {
     const fromAge = mapIndeedFromAge(params.dateFilterType, window.daysBack);
+    const startUrls = params.targetRoles.flatMap((role) =>
+      params.locations.map((loc) => ({
+        url: `https://in.indeed.com/jobs?q=${encodeURIComponent(
+          role
+        )}&l=${encodeURIComponent(loc)}&fromage=${fromAge}&sort=date`,
+      }))
+    );
     return {
       actorId: DEFAULT_ACTORS.Indeed,
       input: {
-        position: rolesQuery,
-        location: primaryLocation,
+        startUrls,
         country: "IN",
-        fromage: String(fromAge),
-        fromAge,
-        maxItems: jobsLimit,
+        maxItemsPerSearch: jobsLimit,
+        parseCompanyDetails: true,
         saveOnlyUniqueItems: true,
       },
     };
@@ -301,25 +306,23 @@ function buildActorInputForPortal(
       actorId: DEFAULT_ACTORS.Naukri,
       input: {
         keyword: rolesQuery,
-        location: params.locations.join(", "),
-        jobAge,
-        freshness: jobAge,
-        postedDays: jobAge,
-        days: jobAge,
-        maxResults: jobsLimit,
+        location: primaryLocation,
+        jobAge: String(jobAge),
+        sort: "date",
+        maxResultsPerQuery: jobsLimit,
       },
     };
   }
 
   // Shine
-  const jobAge = mapNaukriShineAge(params.dateFilterType, window.daysBack);
   return {
     actorId: DEFAULT_ACTORS.Shine,
     input: {
       keyword: rolesQuery,
-      location: params.locations.join(", "),
-      jobAge,
-      maxResults: jobsLimit,
+      location: primaryLocation,
+      boards: ["shine"],
+      maxItemsPerBoard: jobsLimit,
+      dedupe: true,
     },
   };
 }
