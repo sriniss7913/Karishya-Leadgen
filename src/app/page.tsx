@@ -23,6 +23,7 @@ import { LinkedInIcon } from "@/components/LinkedInIcon";
 import type { PublicUserDTO } from "@/types/auth";
 import type {
   CompanyLeadDTO,
+  DateFilterType,
   KpiStatsDTO,
   SearchCampaignDTO,
 } from "@/types/leads";
@@ -73,6 +74,7 @@ export default function DashboardPage() {
   const [portalFilter, setPortalFilter] = useState("ALL");
   const [locationFilter, setLocationFilter] = useState("");
   const [minScoreFilter, setMinScoreFilter] = useState("0");
+  const [postedWithinFilter, setPostedWithinFilter] = useState("ALL");
   const [searchFilter, setSearchFilter] = useState("");
 
   const redirectToLogin = useCallback(async () => {
@@ -106,6 +108,7 @@ export default function DashboardPage() {
       if (portalFilter !== "ALL") params.set("portal", portalFilter);
       if (locationFilter.trim()) params.set("location", locationFilter.trim());
       if (minScoreFilter !== "0") params.set("minScore", minScoreFilter);
+      if (postedWithinFilter !== "ALL") params.set("postedWithin", postedWithinFilter);
       if (searchFilter.trim()) params.set("search", searchFilter.trim());
 
       const res = await fetch(`/api/leads?${params.toString()}`);
@@ -131,6 +134,7 @@ export default function DashboardPage() {
     portalFilter,
     locationFilter,
     minScoreFilter,
+    postedWithinFilter,
     searchFilter,
     redirectToLogin,
   ]);
@@ -162,6 +166,16 @@ export default function DashboardPage() {
   const refreshAll = useCallback(async () => {
     await Promise.all([fetchInbox(), fetchCampaignsAndBlacklist(), fetchHealth()]);
   }, [fetchInbox, fetchCampaignsAndBlacklist, fetchHealth]);
+
+  const handleDiscoveryCompleted = useCallback(
+    async (dateFilterType?: DateFilterType) => {
+      if (dateFilterType && dateFilterType !== "CUSTOM_RANGE") {
+        setPostedWithinFilter(dateFilterType);
+      }
+      await Promise.all([fetchInbox(), fetchCampaignsAndBlacklist(), fetchHealth()]);
+    },
+    [fetchInbox, fetchCampaignsAndBlacklist, fetchHealth]
+  );
 
   useEffect(() => {
     let active = true;
@@ -364,7 +378,7 @@ export default function DashboardPage() {
               apolloConfigured={apolloConfigured}
               selectedModel={selectedModel}
               onModelChange={setSelectedModel}
-              onDiscoveryCompleted={refreshAll}
+              onDiscoveryCompleted={handleDiscoveryCompleted}
             />
 
             {/* Lead Inbox Table */}
@@ -438,6 +452,20 @@ export default function DashboardPage() {
                       <option value="50">Score 50+</option>
                       <option value="70">Score 70+</option>
                       <option value="85">Score 85+</option>
+                    </select>
+
+                    <select
+                      value={postedWithinFilter}
+                      onChange={(e) => setPostedWithinFilter(e.target.value)}
+                      className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 focus:border-indigo-500 focus:outline-none"
+                      aria-label="Filter by Posted Date"
+                    >
+                      <option value="ALL">Posted: Any Time</option>
+                      <option value="PAST_24H">Posted: Past 24h</option>
+                      <option value="PAST_3D">Posted: Past 3d</option>
+                      <option value="PAST_7D">Posted: Past 7d</option>
+                      <option value="PAST_14D">Posted: Past 14d</option>
+                      <option value="PAST_30D">Posted: Past 30d</option>
                     </select>
                   </div>
                 </div>

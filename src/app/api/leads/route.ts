@@ -1,9 +1,18 @@
 import { NextRequest, NextResponse } from "next/server";
-import { LeadStatus, Prisma } from "@prisma/client";
+import { DateFilterType, LeadStatus, Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { guardApprovedUser } from "@/lib/auth";
+import { resolveDateWindow } from "@/lib/dateFilter";
 
 export const dynamic = "force-dynamic";
+
+const ALLOWED_POSTED_WITHIN = new Set<DateFilterType>([
+  DateFilterType.PAST_24H,
+  DateFilterType.PAST_3D,
+  DateFilterType.PAST_7D,
+  DateFilterType.PAST_14D,
+  DateFilterType.PAST_30D,
+]);
 
 export async function GET(req: NextRequest) {
   const auth = await guardApprovedUser(req);
@@ -17,6 +26,7 @@ export async function GET(req: NextRequest) {
     const minScoreParam = sp.get("minScore");
     const searchParam = sp.get("search");
     const blacklistedParam = sp.get("blacklisted");
+    const postedWithinParam = sp.get("postedWithin");
 
     const isBlacklisted = blacklistedParam === "true";
 
@@ -57,28 +67,39 @@ export async function GET(req: NextRequest) {
       ];
     }
 
+    const postedWithin =
+      postedWithinParam &&
+      ALLOWED_POSTED_WITHIN.has(postedWithinParam as DateFilterType)
+        ? (postedWithinParam as DateFilterType)
+        : null;
+
+    const dateCutoff = postedWithin
+      ? resolveDateWindow(postedWithin).startDate
+      : null;
+
+    const signalFilter: Prisma.JobSignalWhereInput = {};
     if (portalParam && portalParam !== "ALL") {
-      where.jobSignals = {
-        some: {
-          portalSource: { equals: portalParam, mode: "insensitive" },
-          ...(locationParam?.trim()
-            ? { location: { contains: locationParam.trim(), mode: "insensitive" } }
-            : {}),
-        },
+      signalFilter.portalSource = { equals: portalParam, mode: "insensitive" };
+    }
+    if (locationParam && locationParam.trim()) {
+      signalFilter.location = {
+        contains: locationParam.trim(),
+        mode: "insensitive",
       };
-    } else if (locationParam && locationParam.trim()) {
-      where.jobSignals = {
-        some: {
-          location: { contains: locationParam.trim(), mode: "insensitive" },
-        },
-      };
+    }
+    if (dateCutoff) {
+      signalFilter.postedAt = { gte: dateCutoff };
+    }
+
+    if (Object.keys(signalFilter).length > 0) {
+      where.jobSignals = { some: signalFilter };
     }
 
     const startOfToday = new Date();
     startOfToday.setHours(0, 0, 0, 0);
 
     const [
-      leads,
+      rawLeads,
       totalActive,
       newToday,
       enrichedContacts,
@@ -89,7 +110,8 @@ export async function GET(req: NextRequest) {
         where,
         include: {
           jobSignals: {
-            orderBy: { discoveredAt: "desc" },
+            ...(dateCutoff ? { where: { postedAt: { gte: dateCutoff } } } : {}),
+            orderBy: [{ postedAt: "desc" }, { discoveredAt: "desc" }],
           },
           decisionMakers: {
             orderBy: { createdAt: "asc" },
@@ -121,6 +143,10 @@ export async function GET(req: NextRequest) {
         where: { isBlacklisted: true },
       }),
     ]);
+
+    const leads = dateCutoff
+      ? rawLeads.filter((l) => l.jobSignals.length > 0)
+      : rawLeads;
 
     return NextResponse.json({
       leads,

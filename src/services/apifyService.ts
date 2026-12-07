@@ -175,15 +175,31 @@ function normalizeApifyRecord(
     (raw.publishedAt as string | number | undefined) ??
     (raw.datePosted as string | number | undefined) ??
     (raw.createdAt as string | number | undefined) ??
+    (raw.listedAt as string | number | undefined) ??
+    (raw.postedDate as string | number | undefined) ??
+    (raw.postDate as string | number | undefined) ??
+    (raw.publishedDate as string | number | undefined) ??
+    (raw.createdDate as string | number | undefined) ??
+    (raw.date_posted as string | number | undefined) ??
+    (raw.posted_at as string | number | undefined) ??
+    (raw.timestamp as string | number | undefined) ??
     null;
 
   const postedTimeframe = pickStr(
     raw,
     "postedTime",
     "postedAgo",
+    "postedTimeAgo",
     "relativeTime",
+    "timePosted",
+    "postedOn",
+    "posted",
     "freshness",
-    "date"
+    "jobAge",
+    "age",
+    "dateText",
+    "date",
+    "footerText"
   );
 
   const postedAt = parsePostedDate(rawDateVal, postedTimeframe);
@@ -271,6 +287,7 @@ function buildActorInputForPortal(
         position: rolesQuery,
         location: primaryLocation,
         country: "IN",
+        fromage: String(fromAge),
         fromAge,
         maxItems: jobsLimit,
         saveOnlyUniqueItems: true,
@@ -287,6 +304,8 @@ function buildActorInputForPortal(
         location: params.locations.join(", "),
         jobAge,
         freshness: jobAge,
+        postedDays: jobAge,
+        days: jobAge,
         maxResults: jobsLimit,
       },
     };

@@ -33,7 +33,7 @@ interface DiscoveryPanelProps {
   apolloConfigured: boolean;
   selectedModel: GeminiFlashModelId;
   onModelChange: (model: GeminiFlashModelId) => void;
-  onDiscoveryCompleted: () => Promise<void>;
+  onDiscoveryCompleted: (dateFilterType?: DateFilterType) => Promise<void>;
 }
 
 const DATE_OPTIONS: Array<{ value: DateFilterType; label: string }> = [
@@ -165,7 +165,7 @@ export function DiscoveryPanel({
 
       if (run.status === "COMPLETED") {
         setIsRunning(false);
-        await onDiscoveryCompleted();
+        await onDiscoveryCompleted(run.dateFilterType);
         return;
       }
 
@@ -249,7 +249,7 @@ export function DiscoveryPanel({
         appendActivity(
           "Loaded cached results from matching search run within last 6 hours."
         );
-        await onDiscoveryCompleted();
+        await onDiscoveryCompleted(run.dateFilterType);
         return;
       }
 

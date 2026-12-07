@@ -57,7 +57,61 @@ export function resolveDateWindow(
 
   const daysBack = daysMap[dateFilterType] ?? 7;
   const startDate = new Date(now.getTime() - daysBack * 24 * 60 * 60 * 1000);
-  return { startDate, endDate: now, daysBack };
+  // Allow a 15-minute upper buffer for rolling windows so jobs posted "just now"/"today"
+  // while the Apify scraper is running are not rejected by endDate.
+  const endDate = new Date(now.getTime() + 15 * 60 * 1000);
+  return { startDate, endDate, daysBack };
+}
+
+function parseRelativeText(text: string): Date | null {
+  const rel = text.toLowerCase().trim();
+  if (!rel) return null;
+
+  const now = Date.now();
+  if (
+    rel.includes("just now") ||
+    rel.includes("few seconds") ||
+    rel.includes("moments ago") ||
+    rel.includes("today") ||
+    rel === "new" ||
+    rel === "fresh"
+  ) {
+    return new Date(now);
+  }
+  if (rel.includes("yesterday") || /\ba\s+day\s+ago\b/.test(rel)) {
+    return new Date(now - 24 * 60 * 60 * 1000);
+  }
+  if (/\ban?\s+hour\s+ago\b/.test(rel)) {
+    return new Date(now - 60 * 60 * 1000);
+  }
+  if (/\ba\s+week\s+ago\b/.test(rel)) {
+    return new Date(now - 7 * 24 * 60 * 60 * 1000);
+  }
+  if (/\ba\s+month\s+ago\b/.test(rel)) {
+    return new Date(now - 30 * 24 * 60 * 60 * 1000);
+  }
+
+  const match = rel.match(
+    /(\d+)\s*\+?\s*(minutes?|mins?|m\b|hours?|hrs?|h\b|days?|d\b|weeks?|wks?|w\b|months?|mos?|mo\b)/i
+  );
+  if (!match) return null;
+
+  const qty = Number.parseInt(match[1], 10);
+  const rawUnit = match[2].toLowerCase();
+  if (Number.isNaN(qty)) return null;
+
+  const unitMs =
+    rawUnit.startsWith("min") || rawUnit === "m"
+      ? 60 * 1000
+      : rawUnit.startsWith("h")
+      ? 60 * 60 * 1000
+      : rawUnit.startsWith("d")
+      ? 24 * 60 * 60 * 1000
+      : rawUnit.startsWith("w")
+      ? 7 * 24 * 60 * 60 * 1000
+      : 30 * 24 * 60 * 60 * 1000; // month / mo
+
+  return new Date(now - qty * unitMs);
 }
 
 /**
@@ -74,51 +128,39 @@ export function parsePostedDate(
   }
 
   if (typeof rawDate === "string" && rawDate.trim()) {
-    const direct = new Date(rawDate.trim());
+    const trimmed = rawDate.trim();
+    // Try relative text first if it contains relative phrases so Date.parse doesn't misparse
+    if (/(ago|today|yesterday|just now|\d+\s*\+?\s*[wdhm]\b)/i.test(trimmed)) {
+      const relDate = parseRelativeText(trimmed);
+      if (relDate) return relDate;
+    }
+
+    const direct = new Date(trimmed);
     if (!Number.isNaN(direct.getTime())) {
       return direct;
     }
   }
 
-  const rel = (relativeText || (typeof rawDate === "string" ? rawDate : "")).toLowerCase().trim();
-  if (!rel) return null;
-
-  const now = Date.now();
-  if (rel.includes("just now") || rel.includes("few seconds") || rel.includes("today")) {
-    return new Date(now);
-  }
-  if (rel.includes("yesterday")) {
-    return new Date(now - 24 * 60 * 60 * 1000);
+  if (relativeText && relativeText.trim()) {
+    return parseRelativeText(relativeText);
   }
 
-  const match = rel.match(/(\d+)\s*\+?\s*(minute|min|hour|hr|day|week|month)/i);
-  if (!match) return null;
-
-  const qty = Number.parseInt(match[1], 10);
-  const unit = match[2].toLowerCase();
-  if (Number.isNaN(qty)) return null;
-
-  const unitMs: Record<string, number> = {
-    minute: 60 * 1000,
-    min: 60 * 1000,
-    hour: 60 * 60 * 1000,
-    hr: 60 * 60 * 1000,
-    day: 24 * 60 * 60 * 1000,
-    week: 7 * 24 * 60 * 60 * 1000,
-    month: 30 * 24 * 60 * 60 * 1000,
-  };
-
-  return new Date(now - qty * (unitMs[unit] ?? 24 * 60 * 60 * 1000));
+  return null;
 }
 
 /**
- * Post-fetch date boundary guard.
+ * Strict post-fetch date boundary guard.
+ * Rejects undated records by default so stale/promoted listings without parseable dates
+ * never bypass narrow windows such as PAST_24H.
  */
 export function isWithinDateWindow(
   postedAt: Date | null,
-  window: DateWindow
+  window: DateWindow,
+  options?: { allowUnknownDate?: boolean }
 ): boolean {
-  if (!postedAt) return true;
+  if (!postedAt) {
+    return Boolean(options?.allowUnknownDate);
+  }
   const ts = postedAt.getTime();
   return ts >= window.startDate.getTime() && ts <= window.endDate.getTime();
 }
