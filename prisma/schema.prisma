@@ -209,3 +209,10 @@ model ApiUsageEvent {
   @@index([status, createdAt])
   @@index([createdAt])
 }
+
+model AppSettings {
+  id          String   @id @default("global")
+  geminiModel String   @default("gemini-3.5-flash") @map("gemini_model")
+  updatedBy   String?  @map("updated_by")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+}

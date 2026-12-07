@@ -36,6 +36,7 @@ import {
   DEFAULT_GEMINI_MODEL,
   PORTAL_OPTIONS,
   cn,
+  resolveGeminiModel,
   type GeminiFlashModelId,
 } from "@/lib/utils";
 
@@ -90,6 +91,9 @@ export default function DashboardPage() {
       setGeminiConfigured(Boolean(data.geminiConfigured));
       setApifyConfigured(Boolean(data.apifyConfigured));
       setApolloConfigured(Boolean(data.apolloConfigured));
+      if (data.model) {
+        setSelectedModel(resolveGeminiModel(data.model));
+      }
       if (!data.databaseConnected) {
         setDbError("Database connection unavailable. Check PostgreSQL status.");
       } else {
@@ -215,6 +219,23 @@ export default function DashboardPage() {
     if (!currentUser) return;
     void fetchInbox();
   }, [currentUser, fetchInbox]);
+
+  const handleAdminModelChange = useCallback(
+    async (nextModel: GeminiFlashModelId) => {
+      setSelectedModel(nextModel);
+      if (currentUser?.role !== "admin") return;
+      try {
+        await fetch("/api/admin/settings", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ geminiModel: nextModel }),
+        });
+      } catch {
+        // Non-fatal UI sync
+      }
+    },
+    [currentUser]
+  );
 
   const handleLeadUpdated = (updated: CompanyLeadDTO) => {
     setLeads((prev) => prev.map((l) => (l.id === updated.id ? updated : l)));
@@ -376,8 +397,9 @@ export default function DashboardPage() {
               geminiConfigured={geminiConfigured}
               apifyConfigured={apifyConfigured}
               apolloConfigured={apolloConfigured}
+              isAdmin={currentUser.role === "admin"}
               selectedModel={selectedModel}
-              onModelChange={setSelectedModel}
+              onModelChange={handleAdminModelChange}
               onDiscoveryCompleted={handleDiscoveryCompleted}
             />
 

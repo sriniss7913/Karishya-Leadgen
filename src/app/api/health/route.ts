@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { getConfiguredGeminiModel } from "@/lib/settings";
 import { DEFAULT_GEMINI_MODEL, GEMINI_FLASH_MODELS } from "@/lib/utils";
 
 export const dynamic = "force-dynamic";
@@ -14,9 +15,11 @@ export async function GET() {
   const redisConfigured = Boolean(process.env.REDIS_URL?.trim());
 
   let databaseConnected = false;
+  let activeModel = DEFAULT_GEMINI_MODEL;
   try {
     await prisma.$queryRaw`SELECT 1`;
     databaseConnected = true;
+    activeModel = await getConfiguredGeminiModel();
   } catch {
     databaseConnected = false;
   }
@@ -28,7 +31,7 @@ export async function GET() {
     apifyConfigured,
     apolloConfigured,
     redisConfigured,
-    model: DEFAULT_GEMINI_MODEL,
+    model: activeModel,
     supportedModels: GEMINI_FLASH_MODELS,
   });
 }

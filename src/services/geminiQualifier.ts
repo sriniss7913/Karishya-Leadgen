@@ -6,6 +6,7 @@ import {
   isLikelyConsultancy,
   normalizeCompanyName,
 } from "@/lib/normalize";
+import { getConfiguredGeminiModel } from "@/lib/settings";
 import { resolveGeminiModel } from "@/lib/utils";
 import { recordApiUsage, recordAppLog } from "@/lib/telemetry";
 import type { ApifyJobItem } from "@/services/apifyService";
@@ -171,7 +172,9 @@ export async function qualifyAndPersistJobs(params: {
   // Qualify via Gemini 2.5 Flash in structured JSON mode (graceful fallback if key missing)
   const aiQualifications = new Map<string, RawCompanyQualification>();
   const apiKey = process.env.GEMINI_API_KEY?.trim();
-  const activeModel = resolveGeminiModel(params.model);
+  const activeModel = params.model
+    ? resolveGeminiModel(params.model)
+    : await getConfiguredGeminiModel();
 
   if (apiKey && apiKey !== "your-gemini-api-key-here") {
     try {

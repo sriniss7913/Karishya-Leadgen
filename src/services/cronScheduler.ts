@@ -3,6 +3,7 @@ import { SearchRunStatus } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { computeQueryHash } from "@/lib/dateFilter";
 import { enqueueSearchRun } from "@/lib/queue";
+import { getConfiguredGeminiModel } from "@/lib/settings";
 
 const globalForCron = globalThis as unknown as {
   karishyaCronTask?: ScheduledTask;
@@ -59,7 +60,8 @@ export async function runActiveCampaignsJob(): Promise<void> {
           },
         });
 
-        await enqueueSearchRun(run.id);
+        const configuredModel = await getConfiguredGeminiModel();
+        await enqueueSearchRun(run.id, configuredModel);
         console.log(`[Cron] Enqueued SearchRun ${run.id} for "${campaign.name}".`);
       } catch (err) {
         console.error(`[Cron] Failed to enqueue "${campaign.name}":`, err);

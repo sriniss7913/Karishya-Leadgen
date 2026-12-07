@@ -31,6 +31,7 @@ interface DiscoveryPanelProps {
   geminiConfigured: boolean;
   apifyConfigured: boolean;
   apolloConfigured: boolean;
+  isAdmin: boolean;
   selectedModel: GeminiFlashModelId;
   onModelChange: (model: GeminiFlashModelId) => void;
   onDiscoveryCompleted: (dateFilterType?: DateFilterType) => Promise<void>;
@@ -68,6 +69,7 @@ export function DiscoveryPanel({
   geminiConfigured,
   apifyConfigured,
   apolloConfigured,
+  isAdmin,
   selectedModel,
   onModelChange,
   onDiscoveryCompleted,
@@ -230,7 +232,7 @@ export function DiscoveryPanel({
               : null,
           jobsPerPortal,
           maxChargeUsd,
-          model: selectedModel,
+          ...(isAdmin ? { model: selectedModel } : {}),
           forceRefresh,
         }),
       });
@@ -290,7 +292,7 @@ export function DiscoveryPanel({
               </h2>
               <span className="inline-flex items-center gap-1 rounded-full bg-indigo-50 px-2 py-0.5 text-[11px] font-medium text-indigo-700 border border-indigo-200">
                 <Sparkles className="h-3 w-3" />
-                Apify + {selectedModel} + Apollo
+                {isAdmin ? `Apify Tiers 1 & 2 + ${selectedModel}` : "Apify Tiers 1 & 2 + AI Qualification"}
               </span>
             </div>
             <p className="text-xs text-slate-500 mt-0.5">
@@ -301,6 +303,7 @@ export function DiscoveryPanel({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
+          {isAdmin && (
           <div className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5">
             <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
               AI
@@ -319,6 +322,8 @@ export function DiscoveryPanel({
               ))}
             </select>
           </div>
+
+          )}
 
           <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100">
             <input

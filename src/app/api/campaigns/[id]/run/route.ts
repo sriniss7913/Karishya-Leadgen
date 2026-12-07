@@ -4,6 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { computeQueryHash } from "@/lib/dateFilter";
 import { enqueueSearchRun } from "@/lib/queue";
 import { guardApprovedUser } from "@/lib/auth";
+import { getConfiguredGeminiModel } from "@/lib/settings";
 
 export const dynamic = "force-dynamic";
 
@@ -49,7 +50,8 @@ export async function POST(req: NextRequest, context: RouteContext) {
       },
     });
 
-    await enqueueSearchRun(searchRun.id);
+    const configuredModel = await getConfiguredGeminiModel();
+    await enqueueSearchRun(searchRun.id, configuredModel);
 
     return NextResponse.json(
       {

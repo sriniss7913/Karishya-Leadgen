@@ -8,6 +8,7 @@ import {
   AlertCircle,
   CheckCircle2,
   Clock,
+  Cpu,
   Eye,
   EyeOff,
   FileText,
@@ -25,12 +26,13 @@ import {
   X,
 } from "lucide-react";
 import type { PublicUserDTO } from "@/types/auth";
+import { AdminAiEnginePanel } from "@/components/AdminAiEnginePanel";
 import { AdminApiStatsPanel } from "@/components/AdminApiStatsPanel";
 import { AdminLogsPanel } from "@/components/AdminLogsPanel";
 import { cn } from "@/lib/utils";
 
 type UserFilter = "ALL" | "PENDING" | "APPROVED" | "REVOKED" | "ADMINS";
-type AdminTab = "users" | "api-stats" | "logs";
+type AdminTab = "users" | "ai-engine" | "api-stats" | "logs";
 
 function formatUtcDate(iso: string): string {
   const d = new Date(iso);
@@ -436,6 +438,22 @@ export default function AdminUsersPage() {
           <button
             type="button"
             role="tab"
+            aria-selected={adminTab === "ai-engine"}
+            onClick={() => setAdminTab("ai-engine")}
+            className={cn(
+              "inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition",
+              adminTab === "ai-engine"
+                ? "bg-indigo-600 text-white shadow-sm"
+                : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+            )}
+          >
+            <Cpu className="h-3.5 w-3.5" />
+            AI Engine
+          </button>
+
+          <button
+            type="button"
+            role="tab"
             aria-selected={adminTab === "api-stats"}
             onClick={() => setAdminTab("api-stats")}
             className={cn(
@@ -466,7 +484,9 @@ export default function AdminUsersPage() {
           </button>
         </div>
 
-        {adminTab === "api-stats" ? (
+        {adminTab === "ai-engine" ? (
+          <AdminAiEnginePanel />
+        ) : adminTab === "api-stats" ? (
           <AdminApiStatsPanel />
         ) : adminTab === "logs" ? (
           <AdminLogsPanel />

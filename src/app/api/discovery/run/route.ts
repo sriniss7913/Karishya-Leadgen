@@ -4,7 +4,9 @@ import { prisma } from "@/lib/prisma";
 import { computeQueryHash } from "@/lib/dateFilter";
 import { enqueueSearchRun } from "@/lib/queue";
 import { guardApprovedUser } from "@/lib/auth";
+import { getConfiguredGeminiModel } from "@/lib/settings";
 import { recordAppLog } from "@/lib/telemetry";
+import { isSupportedGeminiModel } from "@/lib/utils";
 
 export const dynamic = "force-dynamic";
 
@@ -153,7 +155,25 @@ export async function POST(req: NextRequest) {
       },
     });
 
-    const queueInfo = await enqueueSearchRun(searchRun.id, body.model);
+    const configuredModel = await getConfiguredGeminiModel();
+    if (
+      body.model !== undefined &&
+      body.model !== null &&
+      body.model !== configuredModel &&
+      auth.user.role !== "admin"
+    ) {
+      return NextResponse.json(
+        { error: "Only administrators can select or override the AI model." },
+        { status: 403 }
+      );
+    }
+
+    const activeModel =
+      auth.user.role === "admin" && isSupportedGeminiModel(body.model)
+        ? body.model
+        : configuredModel;
+
+    const queueInfo = await enqueueSearchRun(searchRun.id, activeModel);
 
     await recordAppLog({
       level: "INFO",

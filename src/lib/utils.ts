@@ -40,13 +40,25 @@ export const GEMINI_FLASH_MODELS = [
     label: "Gemini 3.5 Flash (Default)",
   },
   {
+    id: "gemini-3.5-flash-lite",
+    label: "Gemini 3.5 Flash-Lite",
+  },
+  {
     id: "gemini-3.8-flash",
     label: "Gemini 3.8 Flash",
+  },
+  {
+    id: "gemini-3.8-flash-lite",
+    label: "Gemini 3.8 Flash-Lite",
   },
 ] as const;
 
 export type GeminiFlashModelId = (typeof GEMINI_FLASH_MODELS)[number]["id"];
 export const DEFAULT_GEMINI_MODEL: GeminiFlashModelId = "gemini-3.5-flash";
+
+export function isSupportedGeminiModel(input?: string | null): input is GeminiFlashModelId {
+  return GEMINI_FLASH_MODELS.some((m) => m.id === input);
+}
 
 export function resolveGeminiModel(input?: string | null): GeminiFlashModelId {
   const matched = GEMINI_FLASH_MODELS.find((m) => m.id === input);
