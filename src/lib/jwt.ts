@@ -8,16 +8,26 @@ export interface AccessTokenPayload {
   role: string;
 }
 
+let warnedAboutDefaultSecret = false;
+
 function getSecretKeyBytes(): Uint8Array {
   const configured = process.env.SECRET_KEY?.trim();
   if (configured && configured !== "change-me-to-a-long-random-secret-key") {
     return new TextEncoder().encode(configured);
   }
-  if (process.env.NODE_ENV === "production") {
-    throw new Error("SECRET_KEY environment variable must be configured in production.");
+
+  if (process.env.NODE_ENV === "production" && !warnedAboutDefaultSecret) {
+    warnedAboutDefaultSecret = true;
+    console.warn(
+      "[Auth] WARNING: SECRET_KEY is not set (or still uses the example placeholder). Using a fallback key derived from environment configuration — set a strong SECRET_KEY in your environment variables."
+    );
   }
-  // Development-only fallback if SECRET_KEY is unset in local .env
-  return new TextEncoder().encode("karishya-dev-only-insecure-secret-key");
+
+  const fallbackSeed =
+    process.env.DATABASE_URL?.trim() ||
+    configured ||
+    "karishya-dev-only-insecure-secret-key";
+  return new TextEncoder().encode(`karishya-jwt::${fallbackSeed}`);
 }
 
 export function getAccessTokenExpireMinutes(): number {

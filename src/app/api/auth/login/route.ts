@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
+import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import {
+  getInitialAdminEmail,
   normalizeEmail,
   setAuthCookie,
   toPublicUser,
@@ -29,7 +31,7 @@ export async function POST(req: NextRequest) {
   }
 
   try {
-    const user = await prisma.user.findUnique({ where: { email } });
+    let user = await prisma.user.findUnique({ where: { email } });
     if (!user) {
       return NextResponse.json(
         { error: "Invalid email or password." },
@@ -43,6 +45,18 @@ export async function POST(req: NextRequest) {
         { error: "Invalid email or password." },
         { status: 401 }
       );
+    }
+
+    const initialAdminEmail = getInitialAdminEmail();
+    if (
+      initialAdminEmail &&
+      user.email === initialAdminEmail &&
+      (user.role !== "admin" || !user.isApproved || !user.isActive)
+    ) {
+      user = await prisma.user.update({
+        where: { id: user.id },
+        data: { role: "admin", isApproved: true, isActive: true },
+      });
     }
 
     if (!user.isApproved || !user.isActive) {
@@ -68,6 +82,15 @@ export async function POST(req: NextRequest) {
     return response;
   } catch (err) {
     console.error("POST /api/auth/login failed:", err);
+    if (
+      err instanceof Prisma.PrismaClientKnownRequestError &&
+      err.code === "P2021"
+    ) {
+      return NextResponse.json(
+        { error: "Database User table is missing. Run Prisma migrations." },
+        { status: 500 }
+      );
+    }
     return NextResponse.json(
       { error: "Failed to authenticate user." },
       { status: 500 }
