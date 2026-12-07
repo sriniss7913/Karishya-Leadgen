@@ -1,5 +1,6 @@
 import { SearchRunStatus } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
+import { recordAppLog } from "@/lib/telemetry";
 import { extractJobsViaApify } from "@/services/apifyService";
 import { qualifyAndPersistJobs } from "@/services/geminiQualifier";
 import { enrichCompanyViaApollo } from "@/services/apolloEnrichment";
@@ -44,6 +45,7 @@ export async function executeSearchRun(
       customEndDate: run.customEndDate,
       jobsPerPortal: run.jobsPerPortal,
       maxChargeUsd: run.maxChargeUsd,
+      searchRunId: run.id,
     });
 
     allWarnings.push(...apifyResult.warnings);
@@ -66,6 +68,7 @@ export async function executeSearchRun(
       jobs: apifyResult.jobs,
       excludeConsultancies: run.excludeConsultancies,
       model,
+      searchRunId: run.id,
     });
 
     allWarnings.push(...qualified.warnings);
@@ -89,7 +92,9 @@ export async function executeSearchRun(
       for (let i = 0; i < totalToEnrich; i++) {
         const leadId = qualified.touchedLeadIds[i];
         try {
-          const enrichRes = await enrichCompanyViaApollo(leadId);
+          const enrichRes = await enrichCompanyViaApollo(leadId, {
+            searchRunId: run.id,
+          });
           if (enrichRes.warning && !allWarnings.includes(enrichRes.warning)) {
             allWarnings.push(enrichRes.warning);
           }
@@ -116,6 +121,8 @@ export async function executeSearchRun(
       }
     }
 
+    const finalMessage = `Completed: ${apifyResult.jobs.length} signals, ${qualified.companiesUpserted} new companies, ${companiesEnriched} enriched, ${qualified.consultanciesFiltered} consultancies filtered.`;
+
     // Completed
     await prisma.searchRun.update({
       where: { id: run.id },
@@ -127,8 +134,19 @@ export async function executeSearchRun(
         companiesUpserted: qualified.companiesUpserted,
         companiesEnriched,
         warnings: allWarnings,
-        statusMessage: `Completed: ${apifyResult.jobs.length} signals, ${qualified.companiesUpserted} new companies, ${companiesEnriched} enriched, ${qualified.consultanciesFiltered} consultancies filtered.`,
+        statusMessage: finalMessage,
         completedAt: new Date(),
+      },
+    });
+
+    await recordAppLog({
+      level: allWarnings.length > 0 ? "WARN" : "INFO",
+      source: "pipeline",
+      message: `SearchRun ${run.id} ${finalMessage}`,
+      metadata: {
+        searchRunId: run.id,
+        portals: run.portals,
+        warningsCount: allWarnings.length,
       },
     });
 
@@ -148,6 +166,15 @@ export async function executeSearchRun(
         errorMessage,
         warnings: allWarnings,
         statusMessage: `Failed: ${errorMessage}`,
+      },
+    });
+    await recordAppLog({
+      level: "ERROR",
+      source: "pipeline",
+      message: `SearchRun ${run.id} failed: ${errorMessage}`,
+      metadata: {
+        searchRunId: run.id,
+        stack: err instanceof Error ? err.stack : undefined,
       },
     });
     throw err;

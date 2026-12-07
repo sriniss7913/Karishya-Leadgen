@@ -164,3 +164,39 @@ model User {
   @@index([email])
   @@index([isApproved, isActive])
 }
+
+model AppLog {
+  id        String   @id @default(uuid()) @db.Uuid
+  level     String   @default("INFO")
+  source    String   @default("app")
+  message   String   @db.Text
+  metadata  Json?
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@index([createdAt])
+  @@index([level, createdAt])
+  @@index([source, createdAt])
+}
+
+model ApiUsageEvent {
+  id             String   @id @default(uuid()) @db.Uuid
+  provider       String
+  operation      String
+  modelOrActor   String?  @map("model_or_actor")
+  status         String   @default("SUCCESS")
+  httpStatus     Int?     @map("http_status")
+  tokensSent     Int      @default(0) @map("tokens_sent")
+  tokensReceived Int      @default(0) @map("tokens_received")
+  totalTokens    Int      @default(0) @map("total_tokens")
+  costUsd        Float    @default(0) @map("cost_usd")
+  unitsCount     Int      @default(0) @map("units_count")
+  durationMs     Int      @default(0) @map("duration_ms")
+  errorMessage   String?  @map("error_message") @db.Text
+  searchRunId    String?  @map("search_run_id") @db.Uuid
+  userId         String?  @map("user_id") @db.Uuid
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  @@index([provider, createdAt])
+  @@index([status, createdAt])
+  @@index([createdAt])
+}

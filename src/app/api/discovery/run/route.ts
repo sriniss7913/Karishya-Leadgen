@@ -4,6 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { computeQueryHash } from "@/lib/dateFilter";
 import { enqueueSearchRun } from "@/lib/queue";
 import { guardApprovedUser } from "@/lib/auth";
+import { recordAppLog } from "@/lib/telemetry";
 
 export const dynamic = "force-dynamic";
 
@@ -154,6 +155,17 @@ export async function POST(req: NextRequest) {
 
     const queueInfo = await enqueueSearchRun(searchRun.id, body.model);
 
+    await recordAppLog({
+      level: "INFO",
+      source: "pipeline",
+      message: `Discovery run ${searchRun.id} queued by ${auth.user.email} (${portals.join(", ")})`,
+      metadata: {
+        searchRunId: searchRun.id,
+        userId: auth.user.id,
+        queuedVia: queueInfo.queuedVia,
+      },
+    });
+
     return NextResponse.json(
       {
         searchRunId: searchRun.id,
@@ -164,7 +176,14 @@ export async function POST(req: NextRequest) {
       { status: 202 }
     );
   } catch (err) {
-    console.error("POST /api/discovery/run failed:", err);
+    await recordAppLog({
+      level: "ERROR",
+      source: "api",
+      message: `POST /api/discovery/run failed: ${
+        err instanceof Error ? err.message : String(err)
+      }`,
+      metadata: { userId: auth.user.id },
+    });
     return NextResponse.json(
       {
         error:

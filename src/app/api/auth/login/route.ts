@@ -9,6 +9,7 @@ import {
   verifyPassword,
 } from "@/lib/auth";
 import { signAccessToken } from "@/lib/jwt";
+import { recordAppLog } from "@/lib/telemetry";
 
 export const dynamic = "force-dynamic";
 
@@ -33,6 +34,11 @@ export async function POST(req: NextRequest) {
   try {
     let user = await prisma.user.findUnique({ where: { email } });
     if (!user) {
+      await recordAppLog({
+        level: "WARN",
+        source: "auth",
+        message: `Failed login attempt for unknown email: ${email}`,
+      });
       return NextResponse.json(
         { error: "Invalid email or password." },
         { status: 401 }
@@ -41,6 +47,12 @@ export async function POST(req: NextRequest) {
 
     const valid = await verifyPassword(password, user.hashedPassword);
     if (!valid) {
+      await recordAppLog({
+        level: "WARN",
+        source: "auth",
+        message: `Invalid password attempt for ${email}`,
+        metadata: { userId: user.id },
+      });
       return NextResponse.json(
         { error: "Invalid email or password." },
         { status: 401 }
@@ -60,6 +72,16 @@ export async function POST(req: NextRequest) {
     }
 
     if (!user.isApproved || !user.isActive) {
+      await recordAppLog({
+        level: "WARN",
+        source: "auth",
+        message: `Blocked unapproved/inactive login for ${email}`,
+        metadata: {
+          userId: user.id,
+          isApproved: user.isApproved,
+          isActive: user.isActive,
+        },
+      });
       return NextResponse.json(
         { error: "Account pending admin approval" },
         { status: 403 }
@@ -72,6 +94,13 @@ export async function POST(req: NextRequest) {
       role: user.role,
     });
 
+    await recordAppLog({
+      level: "INFO",
+      source: "auth",
+      message: `User signed in: ${user.email} (${user.role})`,
+      metadata: { userId: user.id, role: user.role },
+    });
+
     const response = NextResponse.json({
       access_token: token,
       token_type: "bearer",
@@ -81,7 +110,17 @@ export async function POST(req: NextRequest) {
     setAuthCookie(response, token, req);
     return response;
   } catch (err) {
-    console.error("POST /api/auth/login failed:", err);
+    await recordAppLog({
+      level: "ERROR",
+      source: "auth",
+      message: `POST /api/auth/login error: ${
+        err instanceof Error ? err.message : String(err)
+      }`,
+      metadata: {
+        email,
+        stack: err instanceof Error ? err.stack : undefined,
+      },
+    });
     if (
       err instanceof Prisma.PrismaClientKnownRequestError &&
       err.code === "P2021"

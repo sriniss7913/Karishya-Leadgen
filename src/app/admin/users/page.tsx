@@ -4,11 +4,13 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
+  Activity,
   AlertCircle,
   CheckCircle2,
   Clock,
   Eye,
   EyeOff,
+  FileText,
   Inbox,
   KeyRound,
   Loader2,
@@ -23,9 +25,12 @@ import {
   X,
 } from "lucide-react";
 import type { PublicUserDTO } from "@/types/auth";
+import { AdminApiStatsPanel } from "@/components/AdminApiStatsPanel";
+import { AdminLogsPanel } from "@/components/AdminLogsPanel";
 import { cn } from "@/lib/utils";
 
 type UserFilter = "ALL" | "PENDING" | "APPROVED" | "REVOKED" | "ADMINS";
+type AdminTab = "users" | "api-stats" | "logs";
 
 function formatUtcDate(iso: string): string {
   const d = new Date(iso);
@@ -46,6 +51,7 @@ export default function AdminUsersPage() {
 
   const [currentUser, setCurrentUser] = useState<PublicUserDTO | null>(null);
   const [authChecking, setAuthChecking] = useState(true);
+  const [adminTab, setAdminTab] = useState<AdminTab>("users");
 
   const [users, setUsers] = useState<PublicUserDTO[]>([]);
   const [loadingUsers, setLoadingUsers] = useState(true);
@@ -393,6 +399,79 @@ export default function AdminUsersPage() {
       </header>
 
       <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-6 sm:px-6 space-y-6">
+        {/* Admin Sub-Navigation */}
+        <div
+          role="tablist"
+          aria-label="Admin sections"
+          className="inline-flex flex-wrap items-center gap-1 rounded-xl border border-slate-200 bg-white p-1.5 shadow-sm"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={adminTab === "users"}
+            onClick={() => setAdminTab("users")}
+            className={cn(
+              "inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition",
+              adminTab === "users"
+                ? "bg-indigo-600 text-white shadow-sm"
+                : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+            )}
+          >
+            <Users className="h-3.5 w-3.5" />
+            Users &amp; Approvals
+            {counts.pending > 0 && (
+              <span
+                className={cn(
+                  "rounded-full px-1.5 py-0.5 text-[10px] font-mono",
+                  adminTab === "users"
+                    ? "bg-white/20 text-white"
+                    : "bg-amber-100 text-amber-800"
+                )}
+              >
+                {counts.pending}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={adminTab === "api-stats"}
+            onClick={() => setAdminTab("api-stats")}
+            className={cn(
+              "inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition",
+              adminTab === "api-stats"
+                ? "bg-indigo-600 text-white shadow-sm"
+                : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+            )}
+          >
+            <Activity className="h-3.5 w-3.5" />
+            API Usage &amp; Tokens
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={adminTab === "logs"}
+            onClick={() => setAdminTab("logs")}
+            className={cn(
+              "inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition",
+              adminTab === "logs"
+                ? "bg-indigo-600 text-white shadow-sm"
+                : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+            )}
+          >
+            <FileText className="h-3.5 w-3.5" />
+            Application Logs
+          </button>
+        </div>
+
+        {adminTab === "api-stats" ? (
+          <AdminApiStatsPanel />
+        ) : adminTab === "logs" ? (
+          <AdminLogsPanel />
+        ) : (
+          <>
         {/* Status Banner */}
         {banner && (
           <div
@@ -705,6 +784,8 @@ export default function AdminUsersPage() {
             </table>
           </div>
         </section>
+          </>
+        )}
       </main>
 
       {/* Native <dialog> Modal: Reset User Password */}

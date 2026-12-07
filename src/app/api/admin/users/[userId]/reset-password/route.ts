@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { authErrorResponse, hashPassword, requireAdmin } from "@/lib/auth";
+import { recordAppLog } from "@/lib/telemetry";
 
 export const dynamic = "force-dynamic";
 
@@ -10,7 +11,7 @@ type RouteContext = {
 
 export async function PATCH(req: NextRequest, context: RouteContext) {
   try {
-    await requireAdmin(req);
+    const admin = await requireAdmin(req);
     const { userId } = await context.params;
 
     let body: { password?: string; new_password?: string };
@@ -46,6 +47,13 @@ export async function PATCH(req: NextRequest, context: RouteContext) {
       data: { hashedPassword },
     });
 
+    await recordAppLog({
+      level: "INFO",
+      source: "admin",
+      message: `Admin ${admin.email} reset password for ${target.email}`,
+      metadata: { adminId: admin.id, targetUserId: target.id },
+    });
+
     return NextResponse.json({
       ok: true,
       message: `Password updated for ${target.email}.`,
@@ -53,7 +61,13 @@ export async function PATCH(req: NextRequest, context: RouteContext) {
   } catch (err) {
     const authRes = authErrorResponse(err);
     if (authRes) return authRes;
-    console.error("PATCH /api/admin/users/[userId]/reset-password failed:", err);
+    await recordAppLog({
+      level: "ERROR",
+      source: "admin",
+      message: `PATCH /api/admin/users/[userId]/reset-password failed: ${
+        err instanceof Error ? err.message : String(err)
+      }`,
+    });
     return NextResponse.json(
       { error: "Failed to reset user password." },
       { status: 500 }

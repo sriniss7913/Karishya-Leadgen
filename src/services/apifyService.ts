@@ -6,6 +6,7 @@ import {
   resolveDateWindow,
   type DateWindow,
 } from "@/lib/dateFilter";
+import { recordApiUsage, recordAppLog } from "@/lib/telemetry";
 
 export interface ApifyJobItem {
   companyName: string;
@@ -33,6 +34,7 @@ export interface ApifyExtractionParams {
   customEndDate?: Date | string | null;
   jobsPerPortal?: number;
   maxChargeUsd?: number;
+  searchRunId?: string;
 }
 
 export interface ApifyExtractionResult {
@@ -223,7 +225,8 @@ function normalizeApifyRecord(
     jobUrl,
     descriptionSnippet: desc ? desc.slice(0, 500) : undefined,
     urgencySignals: extractUrgencyText(raw),
-    postedTimeframe: postedTimeframe ?? (postedAt ? postedAt.toISOString().slice(0, 10) : null),
+    postedTimeframe:
+      postedTimeframe ?? (postedAt ? postedAt.toISOString().slice(0, 10) : null),
     postedAt,
     salaryText,
     jobPosterName,
@@ -328,44 +331,96 @@ export async function extractJobsViaApify(
     params.customEndDate
   );
 
-  const portals = params.portals.length > 0 ? params.portals : ["LinkedIn", "Indeed"];
+  const portals =
+    params.portals.length > 0 ? params.portals : ["LinkedIn", "Indeed"];
   const maxChargeUsd = params.maxChargeUsd ?? 0.25;
   const fallbackLocation = params.locations.join(", ") || "India";
 
   const portalResults = await Promise.allSettled(
     portals.map(async (portal) => {
       const { actorId, input } = buildActorInputForPortal(portal, params, window);
-      const run = await client.actor(actorId).call(input, {
-        maxTotalChargeUsd: maxChargeUsd,
-      });
+      const startedAt = Date.now();
+      try {
+        const run = await client.actor(actorId).call(input, {
+          maxTotalChargeUsd: maxChargeUsd,
+        });
 
-      if (!run?.defaultDatasetId) {
-        return { portal, items: [] as ApifyJobItem[], filteredCount: 0 };
-      }
+        const costUsd =
+          typeof (run as { usageTotalUsd?: unknown })?.usageTotalUsd === "number"
+            ? ((run as { usageTotalUsd: number }).usageTotalUsd)
+            : 0;
 
-      const { items } = await client.dataset(run.defaultDatasetId).listItems({
-        limit: params.jobsPerPortal ?? 25,
-      });
-
-      const normalized: ApifyJobItem[] = [];
-      let filteredCount = 0;
-
-      for (const rawItem of items) {
-        const mapped = normalizeApifyRecord(
-          rawItem as Record<string, unknown>,
-          portal,
-          fallbackLocation
-        );
-        if (!mapped) continue;
-
-        if (!isWithinDateWindow(mapped.postedAt, window)) {
-          filteredCount += 1;
-          continue;
+        if (!run?.defaultDatasetId) {
+          await recordApiUsage({
+            provider: "apify",
+            operation: `actor:${portal}`,
+            modelOrActor: actorId,
+            status: "SUCCESS",
+            costUsd,
+            unitsCount: 0,
+            durationMs: Date.now() - startedAt,
+            searchRunId: params.searchRunId,
+          });
+          return { portal, items: [] as ApifyJobItem[], filteredCount: 0 };
         }
-        normalized.push(mapped);
-      }
 
-      return { portal, items: normalized, filteredCount };
+        const { items } = await client.dataset(run.defaultDatasetId).listItems({
+          limit: params.jobsPerPortal ?? 25,
+        });
+
+        const normalized: ApifyJobItem[] = [];
+        let filteredCount = 0;
+
+        for (const rawItem of items) {
+          const mapped = normalizeApifyRecord(
+            rawItem as Record<string, unknown>,
+            portal,
+            fallbackLocation
+          );
+          if (!mapped) continue;
+
+          if (!isWithinDateWindow(mapped.postedAt, window)) {
+            filteredCount += 1;
+            continue;
+          }
+          normalized.push(mapped);
+        }
+
+        await recordApiUsage({
+          provider: "apify",
+          operation: `actor:${portal}`,
+          modelOrActor: actorId,
+          status: "SUCCESS",
+          costUsd,
+          unitsCount: items.length,
+          durationMs: Date.now() - startedAt,
+          searchRunId: params.searchRunId,
+        });
+
+        return { portal, items: normalized, filteredCount };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        await recordApiUsage({
+          provider: "apify",
+          operation: `actor:${portal}`,
+          modelOrActor: actorId,
+          status: "ERROR",
+          durationMs: Date.now() - startedAt,
+          errorMessage: msg,
+          searchRunId: params.searchRunId,
+        });
+        await recordAppLog({
+          level: "ERROR",
+          source: "apify",
+          message: `${portal} Apify actor (${actorId}) failed: ${msg}`,
+          metadata: {
+            searchRunId: params.searchRunId,
+            portal,
+            actorId,
+          },
+        });
+        throw err;
+      }
     })
   );
 

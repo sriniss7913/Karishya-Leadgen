@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { triggerPhoneRevealForDecisionMaker } from "@/services/apolloEnrichment";
 import { guardApprovedUser } from "@/lib/auth";
+import { recordAppLog } from "@/lib/telemetry";
 
 export const dynamic = "force-dynamic";
 
@@ -50,7 +51,18 @@ export async function POST(req: NextRequest, context: RouteContext) {
 
     return NextResponse.json({ ...result, lead });
   } catch (err) {
-    console.error("POST /api/leads/[id]/reveal-phone failed:", err);
+    await recordAppLog({
+      level: "ERROR",
+      source: "api",
+      message: `POST /api/leads/${id}/reveal-phone failed: ${
+        err instanceof Error ? err.message : String(err)
+      }`,
+      metadata: {
+        userId: auth.user.id,
+        leadId: id,
+        decisionMakerId: body.decisionMakerId,
+      },
+    });
     return NextResponse.json(
       {
         error:

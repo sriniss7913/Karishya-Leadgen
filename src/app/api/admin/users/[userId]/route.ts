@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { authErrorResponse, requireAdmin } from "@/lib/auth";
+import { recordAppLog } from "@/lib/telemetry";
 
 export const dynamic = "force-dynamic";
 
@@ -27,11 +28,24 @@ export async function DELETE(req: NextRequest, context: RouteContext) {
 
     await prisma.user.delete({ where: { id: userId } });
 
+    await recordAppLog({
+      level: "INFO",
+      source: "admin",
+      message: `Admin ${admin.email} deleted user account ${target.email}`,
+      metadata: { adminId: admin.id, deletedUserId: userId },
+    });
+
     return NextResponse.json({ ok: true, deleted: true, id: userId });
   } catch (err) {
     const authRes = authErrorResponse(err);
     if (authRes) return authRes;
-    console.error("DELETE /api/admin/users/[userId] failed:", err);
+    await recordAppLog({
+      level: "ERROR",
+      source: "admin",
+      message: `DELETE /api/admin/users/[userId] failed: ${
+        err instanceof Error ? err.message : String(err)
+      }`,
+    });
     return NextResponse.json(
       { error: "Failed to delete user." },
       { status: 500 }

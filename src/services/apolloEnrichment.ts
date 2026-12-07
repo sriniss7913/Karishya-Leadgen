@@ -2,6 +2,7 @@ import { promises as dns } from "node:dns";
 import { PhoneRevealStatus } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { calculateLeadScore, hasUrgencySignal } from "@/lib/normalize";
+import { recordApiUsage, recordAppLog } from "@/lib/telemetry";
 
 const APOLLO_BASE_URL = "https://api.apollo.io/api/v1";
 const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
@@ -63,7 +64,8 @@ function getApolloHeaders(): Record<string, string> | null {
  */
 export async function validateEmailMx(
   email: string | null | undefined,
-  apolloEmailStatus?: string | null
+  apolloEmailStatus?: string | null,
+  searchRunId?: string
 ): Promise<{ email: string | null; emailStatus: string }> {
   if (!email || !email.includes("@")) {
     return { email: null, emailStatus: "unverified" };
@@ -75,8 +77,18 @@ export async function validateEmailMx(
     return { email: null, emailStatus: "unverified" };
   }
 
+  const startedAt = Date.now();
   try {
     const records = await dns.resolveMx(domain);
+    await recordApiUsage({
+      provider: "dns_mx",
+      operation: "resolveMx",
+      modelOrActor: domain,
+      status: "SUCCESS",
+      unitsCount: Array.isArray(records) ? records.length : 0,
+      durationMs: Date.now() - startedAt,
+      searchRunId,
+    });
     if (Array.isArray(records) && records.length > 0) {
       const isApolloVerified =
         apolloEmailStatus?.toLowerCase() === "verified";
@@ -86,7 +98,16 @@ export async function validateEmailMx(
       };
     }
     return { email: null, emailStatus: "unverified" };
-  } catch {
+  } catch (err) {
+    await recordApiUsage({
+      provider: "dns_mx",
+      operation: "resolveMx",
+      modelOrActor: domain,
+      status: "ERROR",
+      durationMs: Date.now() - startedAt,
+      errorMessage: err instanceof Error ? err.message : String(err),
+      searchRunId,
+    });
     return { email: null, emailStatus: "unverified" };
   }
 }
@@ -94,20 +115,84 @@ export async function validateEmailMx(
 async function apolloPost<T>(
   path: string,
   body: Record<string, unknown>,
-  headers: Record<string, string>
+  headers: Record<string, string>,
+  meta?: { operation?: string; searchRunId?: string }
 ): Promise<T> {
-  const res = await fetch(`${APOLLO_BASE_URL}${path}`, {
-    method: "POST",
-    headers,
-    body: JSON.stringify(body),
-  });
+  const startedAt = Date.now();
+  const operation = meta?.operation ?? path;
 
-  if (!res.ok) {
-    const errText = await res.text().catch(() => "");
-    throw new Error(`Apollo ${path} failed (${res.status}): ${errText.slice(0, 200)}`);
+  try {
+    const res = await fetch(`${APOLLO_BASE_URL}${path}`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(body),
+    });
+
+    if (!res.ok) {
+      const errText = await res.text().catch(() => "");
+      const msg = `Apollo ${path} failed (${res.status}): ${errText.slice(0, 200)}`;
+      await recordApiUsage({
+        provider: "apollo",
+        operation,
+        modelOrActor: path,
+        status: "ERROR",
+        httpStatus: res.status,
+        durationMs: Date.now() - startedAt,
+        errorMessage: msg,
+        searchRunId: meta?.searchRunId,
+      });
+      await recordAppLog({
+        level: "ERROR",
+        source: "apollo",
+        message: msg,
+        metadata: { path, status: res.status, searchRunId: meta?.searchRunId },
+      });
+      throw new Error(msg);
+    }
+
+    const json = (await res.json()) as T & {
+      people?: unknown[];
+      person?: unknown;
+    };
+    const unitsCount = Array.isArray(json.people)
+      ? json.people.length
+      : json.person
+      ? 1
+      : 0;
+
+    await recordApiUsage({
+      provider: "apollo",
+      operation,
+      modelOrActor: path,
+      status: "SUCCESS",
+      httpStatus: res.status,
+      unitsCount,
+      durationMs: Date.now() - startedAt,
+      searchRunId: meta?.searchRunId,
+    });
+
+    return json;
+  } catch (err) {
+    // Only record network-level errors here (HTTP !ok already recorded above)
+    if (err instanceof Error && !err.message.startsWith(`Apollo ${path} failed`)) {
+      await recordApiUsage({
+        provider: "apollo",
+        operation,
+        modelOrActor: path,
+        status: "ERROR",
+        durationMs: Date.now() - startedAt,
+        errorMessage: err.message,
+        searchRunId: meta?.searchRunId,
+      });
+      await recordAppLog({
+        level: "ERROR",
+        source: "apollo",
+        message: `Apollo ${path} network error: ${err.message}`,
+        metadata: { path, searchRunId: meta?.searchRunId },
+      });
+    }
+    throw err;
   }
-
-  return (await res.json()) as T;
 }
 
 async function recalculateLeadScore(companyLeadId: string): Promise<number> {
@@ -145,7 +230,7 @@ async function recalculateLeadScore(companyLeadId: string): Promise<number> {
  */
 export async function enrichCompanyViaApollo(
   companyLeadId: string,
-  options?: { force?: boolean }
+  options?: { force?: boolean; searchRunId?: string }
 ): Promise<ApolloEnrichResult> {
   const lead = await prisma.companyLead.findUnique({
     where: { id: companyLeadId },
@@ -190,7 +275,9 @@ export async function enrichCompanyViaApollo(
   const matchedPeople: ApolloPerson[] = [];
 
   // Step 1: Direct Poster Match if jobPosterName was captured
-  const posterSignal = lead.jobSignals.find((j) => Boolean(j.jobPosterName?.trim()));
+  const posterSignal = lead.jobSignals.find((j) =>
+    Boolean(j.jobPosterName?.trim())
+  );
   if (posterSignal?.jobPosterName) {
     try {
       const matchRes = await apolloPost<{ person?: ApolloPerson }>(
@@ -203,7 +290,8 @@ export async function enrichCompanyViaApollo(
             : {}),
           reveal_personal_emails: true,
         },
-        headers
+        headers,
+        { operation: "/people/match (poster)", searchRunId: options?.searchRunId }
       );
       if (matchRes.person) {
         matchedPeople.push(matchRes.person);
@@ -233,7 +321,11 @@ export async function enrichCompanyViaApollo(
     const searchRes = await apolloPost<{ people?: ApolloPerson[] }>(
       "/mixed_people/api_search",
       searchPayload,
-      headers
+      headers,
+      {
+        operation: "/mixed_people/api_search",
+        searchRunId: options?.searchRunId,
+      }
     );
 
     const candidates = (searchRes.people ?? []).slice(0, 2);
@@ -257,7 +349,8 @@ export async function enrichCompanyViaApollo(
         const enrichedRes = await apolloPost<{ person?: ApolloPerson }>(
           "/people/match",
           matchBody,
-          headers
+          headers,
+          { operation: "/people/match (enrich)", searchRunId: options?.searchRunId }
         );
         if (enrichedRes.person) {
           matchedPeople.push(enrichedRes.person);
@@ -301,7 +394,8 @@ export async function enrichCompanyViaApollo(
 
     const { email, emailStatus } = await validateEmailMx(
       person.email,
-      person.email_status
+      person.email_status,
+      options?.searchRunId
     );
 
     const sanitizedPhone =
@@ -439,7 +533,8 @@ export async function triggerPhoneRevealForDecisionMaker(
   const res = await apolloPost<{ person?: ApolloPerson }>(
     "/people/match",
     payload,
-    headers
+    headers,
+    { operation: "/people/match (phone_reveal)" }
   );
 
   const immediateNumber =

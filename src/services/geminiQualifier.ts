@@ -6,6 +6,7 @@ import {
   isLikelyConsultancy,
   normalizeCompanyName,
 } from "@/lib/normalize";
+import { recordApiUsage, recordAppLog } from "@/lib/telemetry";
 import type { ApifyJobItem } from "@/services/apifyService";
 
 export interface QualifiedCompanyBatchResult {
@@ -92,6 +93,7 @@ export async function qualifyAndPersistJobs(params: {
   jobs: ApifyJobItem[];
   excludeConsultancies: boolean;
   model?: string;
+  searchRunId?: string;
 }): Promise<QualifiedCompanyBatchResult> {
   const warnings: string[] = [];
   if (params.jobs.length === 0) {
@@ -118,6 +120,7 @@ export async function qualifyAndPersistJobs(params: {
   for (const job of params.jobs) {
     const norm = normalizeCompanyName(job.companyName);
     if (!norm) continue;
+
     const entry = grouped.get(norm);
     if (!entry) {
       grouped.set(norm, {
@@ -169,6 +172,7 @@ export async function qualifyAndPersistJobs(params: {
   // Qualify via Gemini 2.5 Flash in structured JSON mode (graceful fallback if key missing)
   const aiQualifications = new Map<string, RawCompanyQualification>();
   const apiKey = process.env.GEMINI_API_KEY?.trim();
+  const activeModel = params.model || QUALIFICATION_MODEL;
 
   if (apiKey && apiKey !== "your-gemini-api-key-here") {
     try {
@@ -201,29 +205,70 @@ For each company:
 Companies JSON:
 ${JSON.stringify(summaryPayload, null, 2)}`;
 
-        const response = await ai.models.generateContent({
-          model: params.model || QUALIFICATION_MODEL,
-          contents: prompt,
-          config: {
-            responseMimeType: "application/json",
-            responseSchema: QUALIFICATION_SCHEMA,
-            temperature: 0.2,
-          },
-        });
+        const startedAt = Date.now();
+        try {
+          const response = await ai.models.generateContent({
+            model: activeModel,
+            contents: prompt,
+            config: {
+              responseMimeType: "application/json",
+              responseSchema: QUALIFICATION_SCHEMA,
+              temperature: 0.2,
+            },
+          });
 
-        const parsed = JSON.parse(response.text || "{}") as RawGeminiQualificationResponse;
-        for (const item of parsed.companies ?? []) {
-          if (item.normalizedName) {
-            aiQualifications.set(item.normalizedName, item);
+          const usage = response.usageMetadata;
+          const tokensSent = usage?.promptTokenCount ?? 0;
+          const tokensReceived =
+            (usage?.candidatesTokenCount ?? 0) + (usage?.thoughtsTokenCount ?? 0);
+          const totalTokens = usage?.totalTokenCount ?? tokensSent + tokensReceived;
+
+          await recordApiUsage({
+            provider: "gemini",
+            operation: "generateContent",
+            modelOrActor: activeModel,
+            status: "SUCCESS",
+            tokensSent,
+            tokensReceived,
+            totalTokens,
+            unitsCount: batch.length,
+            durationMs: Date.now() - startedAt,
+            searchRunId: params.searchRunId,
+          });
+
+          const parsed = JSON.parse(
+            response.text || "{}"
+          ) as RawGeminiQualificationResponse;
+          for (const item of parsed.companies ?? []) {
+            if (item.normalizedName) {
+              aiQualifications.set(item.normalizedName, item);
+            }
           }
+        } catch (batchErr) {
+          const msg =
+            batchErr instanceof Error ? batchErr.message : String(batchErr);
+          await recordApiUsage({
+            provider: "gemini",
+            operation: "generateContent",
+            modelOrActor: activeModel,
+            status: "ERROR",
+            unitsCount: batch.length,
+            durationMs: Date.now() - startedAt,
+            errorMessage: msg,
+            searchRunId: params.searchRunId,
+          });
+          throw batchErr;
         }
       }
     } catch (err) {
-      warnings.push(
-        `Gemini qualification fallback used: ${
-          err instanceof Error ? err.message : String(err)
-        }`
-      );
+      const msg = err instanceof Error ? err.message : String(err);
+      warnings.push(`Gemini qualification fallback used: ${msg}`);
+      await recordAppLog({
+        level: "ERROR",
+        source: "gemini",
+        message: `Gemini qualification error (${activeModel}): ${msg}`,
+        metadata: { searchRunId: params.searchRunId, model: activeModel },
+      });
     }
   } else {
     warnings.push(
@@ -259,7 +304,10 @@ ${JSON.stringify(summaryPayload, null, 2)}`;
     );
     const hasUrgency =
       hasUrgencySignal(urgencySignalsList) ||
-      Boolean(aiInfo?.urgencySummary && /urgent|immediate|multiple/i.test(aiInfo.urgencySummary));
+      Boolean(
+        aiInfo?.urgencySummary &&
+          /urgent|immediate|multiple/i.test(aiInfo.urgencySummary)
+      );
 
     const existingHasContact =
       existing?.decisionMakers.some(

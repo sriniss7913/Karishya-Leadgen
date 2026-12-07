@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { LeadStatus } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { guardApprovedUser } from "@/lib/auth";
+import { recordApiUsage, recordAppLog } from "@/lib/telemetry";
 
 export const dynamic = "force-dynamic";
 
@@ -99,7 +100,13 @@ export async function GET(req: NextRequest, context: RouteContext) {
       atsPayload: buildAtsExportPayload(lead),
     });
   } catch (err) {
-    console.error("GET /api/leads/[id]/export-to-ats failed:", err);
+    await recordAppLog({
+      level: "ERROR",
+      source: "api",
+      message: `GET /api/leads/${id}/export-to-ats failed: ${
+        err instanceof Error ? err.message : String(err)
+      }`,
+    });
     return NextResponse.json(
       { error: "Failed to build ATS export payload." },
       { status: 500 }
@@ -130,6 +137,7 @@ export async function POST(req: NextRequest, context: RouteContext) {
     let webhookDispatched = false;
     const webhookUrl = process.env.ATS_WEBHOOK_URL?.trim();
     if (webhookUrl) {
+      const startedAt = Date.now();
       try {
         const res = await fetch(webhookUrl, {
           method: "POST",
@@ -137,8 +145,43 @@ export async function POST(req: NextRequest, context: RouteContext) {
           body: JSON.stringify(atsPayload),
         });
         webhookDispatched = res.ok;
+        await recordApiUsage({
+          provider: "ats_webhook",
+          operation: "export_webhook",
+          modelOrActor: webhookUrl,
+          status: res.ok ? "SUCCESS" : "ERROR",
+          httpStatus: res.status,
+          unitsCount: 1,
+          durationMs: Date.now() - startedAt,
+          errorMessage: res.ok ? null : `HTTP ${res.status}`,
+          userId: auth.user.id,
+        });
+        if (!res.ok) {
+          await recordAppLog({
+            level: "WARN",
+            source: "ats_webhook",
+            message: `ATS webhook returned HTTP ${res.status} for lead ${lead.companyName}`,
+            metadata: { leadId: lead.id, status: res.status },
+          });
+        }
       } catch (webhookErr) {
-        console.warn("ATS webhook forward failed:", webhookErr);
+        const msg =
+          webhookErr instanceof Error ? webhookErr.message : String(webhookErr);
+        await recordApiUsage({
+          provider: "ats_webhook",
+          operation: "export_webhook",
+          modelOrActor: webhookUrl,
+          status: "ERROR",
+          durationMs: Date.now() - startedAt,
+          errorMessage: msg,
+          userId: auth.user.id,
+        });
+        await recordAppLog({
+          level: "ERROR",
+          source: "ats_webhook",
+          message: `ATS webhook forward failed for ${lead.companyName}: ${msg}`,
+          metadata: { leadId: lead.id },
+        });
       }
     }
 
@@ -149,7 +192,13 @@ export async function POST(req: NextRequest, context: RouteContext) {
       atsPayload,
     });
   } catch (err) {
-    console.error("POST /api/leads/[id]/export-to-ats failed:", err);
+    await recordAppLog({
+      level: "ERROR",
+      source: "api",
+      message: `POST /api/leads/${id}/export-to-ats failed: ${
+        err instanceof Error ? err.message : String(err)
+      }`,
+    });
     return NextResponse.json(
       { error: "Failed to export lead to HR ATS." },
       { status: 500 }

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { authErrorResponse, requireAdmin, toPublicUser } from "@/lib/auth";
+import { recordAppLog } from "@/lib/telemetry";
 
 export const dynamic = "force-dynamic";
 
@@ -62,11 +63,27 @@ export async function PATCH(req: NextRequest, context: RouteContext) {
       },
     });
 
+    await recordAppLog({
+      level: "INFO",
+      source: "admin",
+      message: `Admin ${admin.email} updated ${updated.email}: approved=${updated.isApproved}, active=${updated.isActive}, role=${updated.role}`,
+      metadata: {
+        adminId: admin.id,
+        targetUserId: updated.id,
+      },
+    });
+
     return NextResponse.json({ user: toPublicUser(updated) });
   } catch (err) {
     const authRes = authErrorResponse(err);
     if (authRes) return authRes;
-    console.error("PATCH /api/admin/users/[userId]/approve failed:", err);
+    await recordAppLog({
+      level: "ERROR",
+      source: "admin",
+      message: `PATCH /api/admin/users/[userId]/approve failed: ${
+        err instanceof Error ? err.message : String(err)
+      }`,
+    });
     return NextResponse.json(
       { error: "Failed to update user approval status." },
       { status: 500 }

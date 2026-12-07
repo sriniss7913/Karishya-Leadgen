@@ -7,6 +7,7 @@ import {
   normalizeEmail,
   toPublicUser,
 } from "@/lib/auth";
+import { recordAppLog } from "@/lib/telemetry";
 
 export const dynamic = "force-dynamic";
 
@@ -82,6 +83,15 @@ export async function POST(req: NextRequest) {
       },
     });
 
+    await recordAppLog({
+      level: "INFO",
+      source: "auth",
+      message: isInitialAdmin
+        ? `Initial admin account registered: ${created.email}`
+        : `New user registration pending approval: ${created.email}`,
+      metadata: { userId: created.id, role: created.role },
+    });
+
     return NextResponse.json(
       {
         status: isInitialAdmin ? "approved" : "pending_approval",
@@ -102,7 +112,14 @@ export async function POST(req: NextRequest) {
         { status: 409 }
       );
     }
-    console.error("POST /api/auth/register failed:", err);
+    await recordAppLog({
+      level: "ERROR",
+      source: "auth",
+      message: `POST /api/auth/register failed for ${email}: ${
+        err instanceof Error ? err.message : String(err)
+      }`,
+      metadata: { stack: err instanceof Error ? err.stack : undefined },
+    });
     return NextResponse.json(
       { error: "Failed to register account." },
       { status: 500 }
