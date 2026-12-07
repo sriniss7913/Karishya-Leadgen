@@ -41,6 +41,12 @@ enum PhoneRevealStatus {
   UNAVAILABLE
 }
 
+enum ApifyDeepScanStatus {
+  PENDING
+  SUCCEEDED
+  FAILED_OR_EMPTY
+}
+
 model SearchCampaign {
   id             String         @id @default(uuid()) @db.Uuid
   name           String
@@ -102,7 +108,9 @@ model CompanyLead {
   leadScore      Int             @default(30)
   status         LeadStatus      @default(NEW)
   outreachPitch  String          @default("") @db.Text
-  lastEnrichedAt DateTime?
+  lastEnrichedAt      DateTime?
+  apifyDeepScanStatus ApifyDeepScanStatus @default(PENDING) @map("apify_deep_scan_status")
+  apifyDeepScanError  String?             @map("apify_deep_scan_error") @db.Text
   createdAt      DateTime        @default(now())
   updatedAt      DateTime        @updatedAt
   jobSignals     JobSignal[]
@@ -143,6 +151,7 @@ model DecisionMaker {
   emailStatus        String?
   phoneOrWhatsapp    String?
   phoneRevealStatus  PhoneRevealStatus @default(NOT_REQUESTED)
+  phoneSource        String?           @map("phone_source")
   linkedinProfileUrl String?
   apolloPersonId     String?           @unique
   confidenceNote     String            @default("")

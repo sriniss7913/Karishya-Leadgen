@@ -27,6 +27,11 @@ export type PhoneRevealStatus =
   | "REVEALED"
   | "UNAVAILABLE";
 
+export type ApifyDeepScanStatus =
+  | "PENDING"
+  | "SUCCEEDED"
+  | "FAILED_OR_EMPTY";
+
 export interface JobSignalDTO {
   id: string;
   companyLeadId: string;
@@ -52,6 +57,7 @@ export interface DecisionMakerDTO {
   emailStatus: string | null;
   phoneOrWhatsapp: string | null;
   phoneRevealStatus: PhoneRevealStatus;
+  phoneSource: string | null;
   linkedinProfileUrl: string | null;
   apolloPersonId: string | null;
   confidenceNote: string;
@@ -73,6 +79,8 @@ export interface CompanyLeadDTO {
   status: LeadStatus;
   outreachPitch: string;
   lastEnrichedAt: string | null;
+  apifyDeepScanStatus: ApifyDeepScanStatus;
+  apifyDeepScanError: string | null;
   createdAt: string;
   updatedAt: string;
   jobSignals: JobSignalDTO[];

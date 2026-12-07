@@ -492,6 +492,10 @@ export default function DashboardPage() {
                         const hasLinkedin = lead.decisionMakers.some((d) =>
                           Boolean(d.linkedinProfileUrl)
                         );
+                        const needsApollo =
+                          lead.apifyDeepScanStatus === "FAILED_OR_EMPTY" &&
+                          !hasEmail &&
+                          !hasPhone;
                         const isSelected = selectedLead?.id === lead.id;
 
                         return (
@@ -545,6 +549,10 @@ export default function DashboardPage() {
                                     {topDm.designation}
                                   </div>
                                 </div>
+                              ) : needsApollo ? (
+                                <span className="text-xs font-medium text-amber-700">
+                                  No Direct Contact
+                                </span>
                               ) : (
                                 <span className="text-xs text-slate-400 italic">
                                   Pending enrichment
@@ -597,6 +605,11 @@ export default function DashboardPage() {
                                 >
                                   <LinkedInIcon className="h-3.5 w-3.5" />
                                 </span>
+                                {needsApollo && (
+                                  <span className="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-800 whitespace-nowrap">
+                                    Needs Apollo
+                                  </span>
+                                )}
                               </div>
                             </td>
 

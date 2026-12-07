@@ -1,0 +1,982 @@
+import { promises as dns } from "node:dns";
+import net from "node:net";
+import { ApifyClient } from "apify-client";
+import { ApifyDeepScanStatus, PhoneRevealStatus } from "@prisma/client";
+import { prisma } from "@/lib/prisma";
+import { calculateLeadScore, hasUrgencySignal } from "@/lib/normalize";
+import { recordApiUsage, recordAppLog } from "@/lib/telemetry";
+
+const APIFY_SEARCH_ACTOR =
+  process.env.APIFY_SEARCH_ACTOR?.trim() || "apify/google-search-scraper";
+const APIFY_PROFILE_ACTOR =
+  process.env.APIFY_PROFILE_ACTOR?.trim() || "dev_fusion/linkedin-profile-scraper";
+
+const VERIFIED_EMAIL_STATUSES = new Set([
+  "apify_verified",
+  "scraped_verified",
+  "smtp_verified",
+  "verified",
+]);
+
+const IGNORED_EMAIL_LOCAL_PARTS = new Set([
+  "noreply",
+  "no-reply",
+  "donotreply",
+  "do-not-reply",
+  "mailer-daemon",
+  "postmaster",
+  "privacy",
+  "legal",
+  "support",
+]);
+
+const IGNORED_EMAIL_DOMAINS = new Set([
+  "example.com",
+  "sentry.io",
+  "wixpress.com",
+  "w3.org",
+  "schema.org",
+  "linkedin.com",
+  "indeed.com",
+  "naukri.com",
+  "shine.com",
+]);
+
+export interface ContactEnrichmentTierResult {
+  companyName: string;
+  status: ApifyDeepScanStatus;
+  skippedTier2: boolean;
+  hasDirectContact: boolean;
+  decisionMakersUpdated: number;
+  leadScore: number;
+  error?: string | null;
+}
+
+export function hasVerifiedDirectContact(
+  decisionMakers: Array<{
+    email?: string | null;
+    emailStatus?: string | null;
+    phoneOrWhatsapp?: string | null;
+  }>
+): boolean {
+  return decisionMakers.some((dm) => {
+    const hasPhone = Boolean(dm.phoneOrWhatsapp?.trim());
+    const hasVerifiedEmail =
+      Boolean(dm.email?.trim()) &&
+      Boolean(
+        dm.emailStatus && VERIFIED_EMAIL_STATUSES.has(dm.emailStatus.toLowerCase())
+      );
+    return hasPhone || hasVerifiedEmail;
+  });
+}
+
+async function recalculateCompanyLeadScore(companyLeadId: string): Promise<number> {
+  const refreshed = await prisma.companyLead.findUniqueOrThrow({
+    where: { id: companyLeadId },
+    include: {
+      jobSignals: true,
+      decisionMakers: true,
+    },
+  });
+
+  const hasUrgency = hasUrgencySignal(
+    refreshed.jobSignals.map((j) => `${j.urgencySignals} ${j.jobTitle}`)
+  );
+  const hasDirectContact = refreshed.decisionMakers.some(
+    (dm) => Boolean(dm.email?.trim()) || Boolean(dm.phoneOrWhatsapp?.trim())
+  );
+
+  const leadScore = calculateLeadScore({
+    openRoleCount: refreshed.jobSignals.length,
+    hasUrgency,
+    hasDirectContact,
+  });
+
+  await prisma.companyLead.update({
+    where: { id: companyLeadId },
+    data: { leadScore },
+  });
+
+  return leadScore;
+}
+
+async function resolveMxRecords(
+  domain: string,
+  searchRunId?: string
+): Promise<string[]> {
+  const startedAt = Date.now();
+  try {
+    const records = await dns.resolveMx(domain);
+    const sorted = [...records]
+      .sort((a, b) => a.priority - b.priority)
+      .map((r) => r.exchange);
+
+    await recordApiUsage({
+      provider: "dns_mx",
+      operation: "resolveMx",
+      modelOrActor: domain,
+      status: "SUCCESS",
+      unitsCount: sorted.length,
+      durationMs: Date.now() - startedAt,
+      searchRunId,
+    });
+    return sorted;
+  } catch (err) {
+    await recordApiUsage({
+      provider: "dns_mx",
+      operation: "resolveMx",
+      modelOrActor: domain,
+      status: "ERROR",
+      durationMs: Date.now() - startedAt,
+      errorMessage: err instanceof Error ? err.message : String(err),
+      searchRunId,
+    });
+    return [];
+  }
+}
+
+function smtpCommandProbe(
+  mxHost: string,
+  targetEmail: string
+): Promise<{ accepted: boolean; code: number | null }> {
+  return new Promise((resolve) => {
+    const socket = net.createConnection({ host: mxHost, port: 25 });
+    let step = 0;
+    let buffer = "";
+    let settled = false;
+
+    const finish = (accepted: boolean, code: number | null) => {
+      if (settled) return;
+      settled = true;
+      socket.destroy();
+      resolve({ accepted, code });
+    };
+
+    const timer = setTimeout(() => finish(false, null), 3500);
+    socket.on("error", () => {
+      clearTimeout(timer);
+      finish(false, null);
+    });
+
+    socket.on("data", (chunk) => {
+      buffer += chunk.toString("utf8");
+      if (!buffer.includes("\n")) return;
+
+      const lines = buffer.trim().split(/\r?\n/);
+      const last = lines[lines.length - 1] || "";
+      const codeMatch = last.match(/^(\d{3})\s/);
+      if (!codeMatch) return;
+      const code = Number.parseInt(codeMatch[1], 10);
+      buffer = "";
+
+      if (step === 0 && code === 220) {
+        step = 1;
+        socket.write("EHLO karishya-leadgen.local\r\n");
+      } else if (step === 1 && code >= 200 && code < 300) {
+        step = 2;
+        socket.write("MAIL FROM:<verify@karishya-leadgen.local>\r\n");
+      } else if (step === 2 && code >= 200 && code < 300) {
+        step = 3;
+        socket.write(`RCPT TO:<${targetEmail}>\r\n`);
+      } else if (step === 3) {
+        clearTimeout(timer);
+        socket.write("QUIT\r\n");
+        finish(code >= 200 && code < 300, code);
+      } else {
+        clearTimeout(timer);
+        finish(false, code);
+      }
+    });
+  });
+}
+
+async function verifyEmailViaSmtp(
+  mxHosts: string[],
+  candidateEmail: string,
+  domain: string
+): Promise<boolean> {
+  const primaryMx = mxHosts[0];
+  if (!primaryMx) return false;
+
+  try {
+    // Reject catch-all servers by probing a random nonexistent mailbox first
+    const bogusProbe = await smtpCommandProbe(
+      primaryMx,
+      `nonexistent-probe-${Date.now()}@${domain}`
+    );
+    if (bogusProbe.code === null || bogusProbe.accepted) {
+      return false;
+    }
+
+    const targetProbe = await smtpCommandProbe(primaryMx, candidateEmail);
+    return targetProbe.accepted;
+  } catch {
+    return false;
+  }
+}
+
+function buildPatternEmails(fullName: string, domain: string): string[] {
+  const parts = fullName
+    .toLowerCase()
+    .replace(/[^a-z\s]/g, " ")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (parts.length === 0) return [];
+  const first = parts[0];
+  const last = parts.length > 1 ? parts[parts.length - 1] : "";
+  const candidates = last
+    ? [`${first}.${last}@${domain}`, `${first}@${domain}`]
+    : [`${first}@${domain}`];
+  return Array.from(new Set(candidates));
+}
+
+async function crawlCompanyContactPages(baseUrlOrDomain: string): Promise<{
+  emails: string[];
+  phones: string[];
+}> {
+  const cleanBase = baseUrlOrDomain.startsWith("http")
+    ? baseUrlOrDomain.replace(/\/$/, "")
+    : `https://${baseUrlOrDomain.replace(/\/$/, "")}`;
+
+  let parsedBase: URL;
+  try {
+    parsedBase = new URL(cleanBase);
+  } catch {
+    return { emails: [], phones: [] };
+  }
+
+  const candidateUrls = Array.from(
+    new Set([
+      `${parsedBase.origin}`,
+      `${parsedBase.origin}/contact`,
+      `${parsedBase.origin}/contact-us`,
+      `${parsedBase.origin}/careers`,
+    ])
+  );
+
+  const emails = new Set<string>();
+  const phones = new Set<string>();
+
+  const responses = await Promise.allSettled(
+    candidateUrls.map(async (url) => {
+      const ctrl = new AbortController();
+      const timeout = setTimeout(() => ctrl.abort(), 5000);
+      try {
+        const res = await fetch(url, {
+          signal: ctrl.signal,
+          headers: {
+            "User-Agent":
+              "Mozilla/5.0 (compatible; KarishyaLeadGenBot/1.0)",
+            Accept: "text/html,application/xhtml+xml",
+          },
+        });
+        if (!res.ok) return "";
+        const text = await res.text();
+        return text.slice(0, 80_000);
+      } finally {
+        clearTimeout(timeout);
+      }
+    })
+  );
+
+  for (const r of responses) {
+    if (r.status !== "fulfilled" || !r.value) continue;
+    const html = r.value;
+
+    const emailMatches =
+      html.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g) ?? [];
+    for (const raw of emailMatches) {
+      const email = raw.toLowerCase();
+      const [local, dom] = email.split("@");
+      if (!local || !dom) continue;
+      if (IGNORED_EMAIL_LOCAL_PARTS.has(local)) continue;
+      if (IGNORED_EMAIL_DOMAINS.has(dom)) continue;
+      if (/\.(png|jpg|jpeg|gif|svg|webp|css|js)$/i.test(dom)) continue;
+      emails.add(email);
+    }
+
+    const waMatches = html.match(/https?:\/\/wa\.me\/(\d{10,15})/gi) ?? [];
+    for (const wa of waMatches) {
+      const digits = wa.replace(/\D/g, "");
+      if (digits.length >= 10) phones.add(`+${digits}`);
+    }
+
+    const telMatches =
+      html.match(/(?:\+91[\s-]?)?[6-9]\d{4}[\s-]?\d{5}/g) ?? [];
+    for (const t of telMatches) {
+      const cleaned = t.trim();
+      if (cleaned.replace(/\D/g, "").length >= 10) {
+        phones.add(cleaned);
+      }
+    }
+  }
+
+  return {
+    emails: Array.from(emails).slice(0, 5),
+    phones: Array.from(phones).slice(0, 3),
+  };
+}
+
+function parsePersonFromSearchResult(item: Record<string, unknown>): {
+  url: string;
+  fullName: string;
+  designation: string;
+} | null {
+  const url =
+    typeof item.url === "string"
+      ? item.url.trim()
+      : typeof item.link === "string"
+      ? item.link.trim()
+      : "";
+  if (!url || !/linkedin\.com\/in\//i.test(url)) return null;
+
+  const title =
+    typeof item.title === "string" ? item.title.trim() : "";
+  const cleanTitle = title.replace(/\s*\|\s*LinkedIn.*$/i, "").trim();
+  const segments = cleanTitle.split(/\s+[-–|]\s+/);
+  const fullName = segments[0]?.trim() || "";
+  if (!fullName || fullName.length < 2) return null;
+
+  const designation = segments[1]?.trim() || "HR / Talent Acquisition";
+  return {
+    url: url.split("?")[0],
+    fullName,
+    designation,
+  };
+}
+
+function extractProfileContactFields(raw: Record<string, unknown>): {
+  fullName: string | null;
+  designation: string | null;
+  linkedinUrl: string | null;
+  email: string | null;
+  phoneOrWhatsapp: string | null;
+} {
+  const pick = (...keys: string[]): string | null => {
+    for (const k of keys) {
+      const v = raw[k];
+      if (typeof v === "string" && v.trim()) return v.trim();
+    }
+    return null;
+  };
+
+  let email = pick("email", "workEmail", "personalEmail", "emailAddress");
+  if (!email && Array.isArray(raw.emails)) {
+    const first = raw.emails.find((e) => typeof e === "string" && e.includes("@"));
+    if (typeof first === "string") email = first.trim();
+  }
+
+  let phone = pick(
+    "phone",
+    "phoneNumber",
+    "mobile",
+    "mobileNumber",
+    "whatsapp",
+    "whatsappNumber"
+  );
+  if (!phone && Array.isArray(raw.phones)) {
+    const first = raw.phones.find((p) => typeof p === "string" && p.trim());
+    if (typeof first === "string") phone = first.trim();
+  }
+
+  const fullName =
+    pick("fullName", "name") ||
+    [pick("firstName"), pick("lastName")].filter(Boolean).join(" ").trim() ||
+    null;
+
+  const designation = pick("headline", "jobTitle", "title", "occupation");
+  const linkedinUrl = pick("linkedinUrl", "profileUrl", "url", "inputUrl");
+
+  return {
+    fullName,
+    designation,
+    linkedinUrl: linkedinUrl ? linkedinUrl.split("?")[0] : null,
+    email: email ? email.toLowerCase() : null,
+    phoneOrWhatsapp: phone,
+  };
+}
+
+/**
+ * Stage 2 — Tier 1 Free Contact Discovery:
+ * 1. Capture job-poster names & LinkedIn URLs from job postings
+ * 2. Crawl company website (/contact, /careers) + MX validate found emails
+ * 3. Find HR/Founder LinkedIn URLs via apify/google-search-scraper
+ * 4. Run MX + SMTP RCPT pattern verification on remaining contacts
+ */
+export async function runTier1ContactDiscovery(
+  companyLeadId: string,
+  searchRunId?: string
+): Promise<{ decisionMakersUpdated: number; leadScore: number }> {
+  const lead = await prisma.companyLead.findUnique({
+    where: { id: companyLeadId },
+    include: {
+      jobSignals: { orderBy: { discoveredAt: "desc" } },
+      decisionMakers: { orderBy: { createdAt: "asc" } },
+    },
+  });
+
+  if (!lead) {
+    throw new Error(`CompanyLead not found: ${companyLeadId}`);
+  }
+
+  let decisionMakersUpdated = 0;
+
+  // 1. Job-poster capture
+  for (const job of lead.jobSignals) {
+    if (!job.jobPosterName?.trim()) continue;
+    const posterName = job.jobPosterName.trim();
+    const existing = await prisma.decisionMaker.findFirst({
+      where: {
+        companyLeadId: lead.id,
+        fullName: { equals: posterName, mode: "insensitive" },
+      },
+    });
+    if (!existing) {
+      await prisma.decisionMaker.create({
+        data: {
+          companyLeadId: lead.id,
+          fullName: posterName,
+          designation: "Job Poster / Hiring Lead",
+          linkedinProfileUrl: job.jobPosterProfileUrl?.trim() || null,
+          confidenceNote: `Captured from ${job.portalSource} job posting`,
+        },
+      });
+      decisionMakersUpdated += 1;
+    } else if (!existing.linkedinProfileUrl && job.jobPosterProfileUrl?.trim()) {
+      await prisma.decisionMaker.update({
+        where: { id: existing.id },
+        data: { linkedinProfileUrl: job.jobPosterProfileUrl.trim() },
+      });
+      decisionMakersUpdated += 1;
+    }
+  }
+
+  // 2. Crawl company website /contact & /careers
+  const siteTarget = lead.website || lead.domain;
+  let companyMxHosts: string[] = [];
+  if (lead.domain) {
+    companyMxHosts = await resolveMxRecords(lead.domain, searchRunId);
+  }
+
+  if (siteTarget) {
+    const crawled = await crawlCompanyContactPages(siteTarget);
+    let verifiedWebsiteEmail: string | null = null;
+    for (const candidateEmail of crawled.emails) {
+      const emailDomain = candidateEmail.split("@")[1];
+      if (!emailDomain) continue;
+      const mx =
+        emailDomain === lead.domain
+          ? companyMxHosts
+          : await resolveMxRecords(emailDomain, searchRunId);
+      if (mx.length > 0) {
+        verifiedWebsiteEmail = candidateEmail;
+        break;
+      }
+    }
+
+    const scrapedPhone = crawled.phones[0] ?? null;
+
+    if (verifiedWebsiteEmail || scrapedPhone) {
+      const existingDm = await prisma.decisionMaker.findFirst({
+        where: { companyLeadId: lead.id },
+        orderBy: { createdAt: "asc" },
+      });
+
+      if (existingDm) {
+        await prisma.decisionMaker.update({
+          where: { id: existingDm.id },
+          data: {
+            email: existingDm.email || verifiedWebsiteEmail,
+            emailStatus:
+              !existingDm.email && verifiedWebsiteEmail
+                ? "scraped_verified"
+                : existingDm.emailStatus,
+            phoneOrWhatsapp: existingDm.phoneOrWhatsapp || scrapedPhone,
+            phoneSource:
+              !existingDm.phoneOrWhatsapp && scrapedPhone
+                ? "WEBSITE_CRAWL"
+                : existingDm.phoneSource,
+            phoneRevealStatus:
+              !existingDm.phoneOrWhatsapp && scrapedPhone
+                ? PhoneRevealStatus.REVEALED
+                : existingDm.phoneRevealStatus,
+          },
+        });
+      } else {
+        await prisma.decisionMaker.create({
+          data: {
+            companyLeadId: lead.id,
+            fullName: `${lead.companyName} Talent Desk`,
+            designation: "HR / Recruiting Contact",
+            email: verifiedWebsiteEmail,
+            emailStatus: verifiedWebsiteEmail ? "scraped_verified" : null,
+            phoneOrWhatsapp: scrapedPhone,
+            phoneSource: scrapedPhone ? "WEBSITE_CRAWL" : null,
+            phoneRevealStatus: scrapedPhone
+              ? PhoneRevealStatus.REVEALED
+              : PhoneRevealStatus.NOT_REQUESTED,
+            confidenceNote: "Website /contact & /careers crawl + MX check",
+          },
+        });
+      }
+      decisionMakersUpdated += 1;
+    }
+  }
+
+  // 3. HR/Founder LinkedIn URL discovery via apify/google-search-scraper
+  const currentDms = await prisma.decisionMaker.findMany({
+    where: { companyLeadId: lead.id },
+  });
+  const linkedinCount = currentDms.filter((d) =>
+    Boolean(d.linkedinProfileUrl?.trim())
+  ).length;
+  const apifyToken = process.env.APIFY_API_TOKEN?.trim();
+
+  if (apifyToken && linkedinCount < 2) {
+    const client = new ApifyClient({ token: apifyToken });
+    const query = `site:linkedin.com/in ("HR" OR "Talent Acquisition" OR "Recruiter" OR "Founder") "${lead.companyName}"`;
+    const startedAt = Date.now();
+    try {
+      const run = await client.actor(APIFY_SEARCH_ACTOR).call(
+        {
+          queries: query,
+          maxPagesPerQuery: 1,
+          resultsPerPage: 5,
+        },
+        { maxTotalChargeUsd: 0.03 }
+      );
+
+      const costUsd =
+        typeof (run as { usageTotalUsd?: unknown })?.usageTotalUsd === "number"
+          ? (run as { usageTotalUsd: number }).usageTotalUsd
+          : 0;
+
+      let organicCount = 0;
+      if (run?.defaultDatasetId) {
+        const { items } = await client
+          .dataset(run.defaultDatasetId)
+          .listItems({ limit: 5 });
+
+        const candidates: Array<{
+          url: string;
+          fullName: string;
+          designation: string;
+        }> = [];
+
+        for (const row of items) {
+          const r = row as Record<string, unknown>;
+          const results = Array.isArray(r.organicResults)
+            ? (r.organicResults as Array<Record<string, unknown>>)
+            : [r];
+          for (const entry of results) {
+            const parsed = parsePersonFromSearchResult(entry);
+            if (parsed) candidates.push(parsed);
+          }
+        }
+
+        organicCount = candidates.length;
+
+        for (const person of candidates.slice(0, 2)) {
+          const existing = await prisma.decisionMaker.findFirst({
+            where: {
+              companyLeadId: lead.id,
+              OR: [
+                { linkedinProfileUrl: person.url },
+                { fullName: { equals: person.fullName, mode: "insensitive" } },
+              ],
+            },
+          });
+
+          if (!existing) {
+            await prisma.decisionMaker.create({
+              data: {
+                companyLeadId: lead.id,
+                fullName: person.fullName,
+                designation: person.designation,
+                linkedinProfileUrl: person.url,
+                confidenceNote: "Apify Google Search LinkedIn discovery",
+              },
+            });
+            decisionMakersUpdated += 1;
+          } else if (!existing.linkedinProfileUrl) {
+            await prisma.decisionMaker.update({
+              where: { id: existing.id },
+              data: { linkedinProfileUrl: person.url },
+            });
+            decisionMakersUpdated += 1;
+          }
+        }
+      }
+
+      await recordApiUsage({
+        provider: "apify",
+        operation: "tier1:google_search",
+        modelOrActor: APIFY_SEARCH_ACTOR,
+        status: "SUCCESS",
+        costUsd,
+        unitsCount: organicCount,
+        durationMs: Date.now() - startedAt,
+        searchRunId,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      await recordApiUsage({
+        provider: "apify",
+        operation: "tier1:google_search",
+        modelOrActor: APIFY_SEARCH_ACTOR,
+        status: "ERROR",
+        durationMs: Date.now() - startedAt,
+        errorMessage: msg,
+        searchRunId,
+      });
+      await recordAppLog({
+        level: "WARN",
+        source: "apify",
+        message: `Tier 1 Google Search LinkedIn discovery failed for ${lead.companyName}: ${msg}`,
+        metadata: { companyLeadId: lead.id, searchRunId },
+      });
+    }
+  }
+
+  // 4. MX / SMTP Pattern Verification for named decision makers without email
+  if (lead.domain && companyMxHosts.length > 0) {
+    const dmList = await prisma.decisionMaker.findMany({
+      where: { companyLeadId: lead.id },
+      orderBy: { createdAt: "asc" },
+    });
+
+    for (const dm of dmList) {
+      if (dm.email) continue;
+      if (/talent desk/i.test(dm.fullName)) continue;
+
+      const patterns = buildPatternEmails(dm.fullName, lead.domain);
+      for (const candidate of patterns) {
+        const verified = await verifyEmailViaSmtp(
+          companyMxHosts,
+          candidate,
+          lead.domain
+        );
+        if (verified) {
+          await prisma.decisionMaker.update({
+            where: { id: dm.id },
+            data: {
+              email: candidate,
+              emailStatus: "smtp_verified",
+              confidenceNote: "MX + SMTP RCPT verified",
+            },
+          });
+          decisionMakersUpdated += 1;
+          break;
+        }
+      }
+    }
+  }
+
+  const leadScore = await recalculateCompanyLeadScore(lead.id);
+  return { decisionMakersUpdated, leadScore };
+}
+
+/**
+ * Stage 3 — Automatic Tier 2 Paid Apify Profile Enrichment:
+ * - If lead already has verified direct email or phoneOrWhatsapp -> marks SUCCEEDED and skips paid call.
+ * - Otherwise runs APIFY_PROFILE_ACTOR ($0.10 cap/lead) against discovered HR/Founder LinkedIn URLs.
+ * - Never fails the parent job on empty results or actor errors; sets FAILED_OR_EMPTY cleanly.
+ */
+export async function runTier2ApifyProfileEnrichment(
+  companyLeadId: string,
+  searchRunId?: string
+): Promise<ContactEnrichmentTierResult> {
+  const lead = await prisma.companyLead.findUnique({
+    where: { id: companyLeadId },
+    include: {
+      jobSignals: { orderBy: { discoveredAt: "desc" } },
+      decisionMakers: { orderBy: { createdAt: "asc" } },
+    },
+  });
+
+  if (!lead) {
+    throw new Error(`CompanyLead not found: ${companyLeadId}`);
+  }
+
+  // Check if Tier 1 already provided a verified direct email or phone/WhatsApp
+  if (hasVerifiedDirectContact(lead.decisionMakers)) {
+    await prisma.companyLead.update({
+      where: { id: lead.id },
+      data: {
+        apifyDeepScanStatus: ApifyDeepScanStatus.SUCCEEDED,
+        apifyDeepScanError: null,
+        lastEnrichedAt: new Date(),
+      },
+    });
+    const leadScore = await recalculateCompanyLeadScore(lead.id);
+    return {
+      companyName: lead.companyName,
+      status: ApifyDeepScanStatus.SUCCEEDED,
+      skippedTier2: true,
+      hasDirectContact: true,
+      decisionMakersUpdated: 0,
+      leadScore,
+    };
+  }
+
+  const linkedinUrls = Array.from(
+    new Set([
+      ...lead.decisionMakers
+        .map((d) => d.linkedinProfileUrl?.trim())
+        .filter((u): u is string => Boolean(u && /linkedin\.com\/in\//i.test(u))),
+      ...lead.jobSignals
+        .map((j) => j.jobPosterProfileUrl?.trim())
+        .filter((u): u is string => Boolean(u && /linkedin\.com\/in\//i.test(u))),
+    ])
+  ).slice(0, 2);
+
+  const apifyToken = process.env.APIFY_API_TOKEN?.trim();
+  if (!apifyToken) {
+    const reason = "APIFY_API_TOKEN is not configured.";
+    await prisma.companyLead.update({
+      where: { id: lead.id },
+      data: {
+        apifyDeepScanStatus: ApifyDeepScanStatus.FAILED_OR_EMPTY,
+        apifyDeepScanError: reason,
+        lastEnrichedAt: new Date(),
+      },
+    });
+    const leadScore = await recalculateCompanyLeadScore(lead.id);
+    return {
+      companyName: lead.companyName,
+      status: ApifyDeepScanStatus.FAILED_OR_EMPTY,
+      skippedTier2: true,
+      hasDirectContact: false,
+      decisionMakersUpdated: 0,
+      leadScore,
+      error: reason,
+    };
+  }
+
+  if (linkedinUrls.length === 0) {
+    const reason =
+      "No HR or Founder LinkedIn profile URLs found in Tier 1 discovery.";
+    await prisma.companyLead.update({
+      where: { id: lead.id },
+      data: {
+        apifyDeepScanStatus: ApifyDeepScanStatus.FAILED_OR_EMPTY,
+        apifyDeepScanError: reason,
+        lastEnrichedAt: new Date(),
+      },
+    });
+    const leadScore = await recalculateCompanyLeadScore(lead.id);
+    return {
+      companyName: lead.companyName,
+      status: ApifyDeepScanStatus.FAILED_OR_EMPTY,
+      skippedTier2: true,
+      hasDirectContact: false,
+      decisionMakersUpdated: 0,
+      leadScore,
+      error: reason,
+    };
+  }
+
+  const client = new ApifyClient({ token: apifyToken });
+  const startedAt = Date.now();
+  let decisionMakersUpdated = 0;
+
+  try {
+    const run = await client.actor(APIFY_PROFILE_ACTOR).call(
+      {
+        profileUrls: linkedinUrls,
+        urls: linkedinUrls.map((url) => ({ url })),
+      },
+      { maxTotalChargeUsd: 0.1 }
+    );
+
+    const costUsd =
+      typeof (run as { usageTotalUsd?: unknown })?.usageTotalUsd === "number"
+        ? (run as { usageTotalUsd: number }).usageTotalUsd
+        : 0;
+
+    let itemCount = 0;
+    if (run?.defaultDatasetId) {
+      const { items } = await client
+        .dataset(run.defaultDatasetId)
+        .listItems({ limit: 5 });
+      itemCount = items.length;
+
+      for (const rawItem of items) {
+        const extracted = extractProfileContactFields(
+          rawItem as Record<string, unknown>
+        );
+        if (!extracted.email && !extracted.phoneOrWhatsapp) continue;
+
+        let validEmail: string | null = null;
+        if (extracted.email) {
+          const emailDomain = extracted.email.split("@")[1];
+          if (emailDomain) {
+            const mx = await resolveMxRecords(emailDomain, searchRunId);
+            if (mx.length > 0) {
+              validEmail = extracted.email;
+            }
+          }
+        }
+
+        if (!validEmail && !extracted.phoneOrWhatsapp) continue;
+
+        const existingDm = extracted.linkedinUrl
+          ? await prisma.decisionMaker.findFirst({
+              where: {
+                companyLeadId: lead.id,
+                linkedinProfileUrl: {
+                  contains: extracted.linkedinUrl,
+                  mode: "insensitive",
+                },
+              },
+            })
+          : extracted.fullName
+          ? await prisma.decisionMaker.findFirst({
+              where: {
+                companyLeadId: lead.id,
+                fullName: { equals: extracted.fullName, mode: "insensitive" },
+              },
+            })
+          : await prisma.decisionMaker.findFirst({
+              where: { companyLeadId: lead.id },
+            });
+
+        if (existingDm) {
+          await prisma.decisionMaker.update({
+            where: { id: existingDm.id },
+            data: {
+              fullName: extracted.fullName || existingDm.fullName,
+              designation: extracted.designation || existingDm.designation,
+              email: validEmail || existingDm.email,
+              emailStatus: validEmail ? "apify_verified" : existingDm.emailStatus,
+              phoneOrWhatsapp:
+                extracted.phoneOrWhatsapp || existingDm.phoneOrWhatsapp,
+              phoneSource: extracted.phoneOrWhatsapp
+                ? "APIFY_LINKEDIN_ENRICHER"
+                : existingDm.phoneSource,
+              phoneRevealStatus: extracted.phoneOrWhatsapp
+                ? PhoneRevealStatus.REVEALED
+                : existingDm.phoneRevealStatus,
+              linkedinProfileUrl:
+                extracted.linkedinUrl || existingDm.linkedinProfileUrl,
+              confidenceNote: "Apify Profile Enricher (Tier 2)",
+            },
+          });
+        } else {
+          await prisma.decisionMaker.create({
+            data: {
+              companyLeadId: lead.id,
+              fullName: extracted.fullName || "HR Decision Maker",
+              designation: extracted.designation || "HR / Talent Acquisition",
+              email: validEmail,
+              emailStatus: validEmail ? "apify_verified" : null,
+              phoneOrWhatsapp: extracted.phoneOrWhatsapp,
+              phoneSource: extracted.phoneOrWhatsapp
+                ? "APIFY_LINKEDIN_ENRICHER"
+                : null,
+              phoneRevealStatus: extracted.phoneOrWhatsapp
+                ? PhoneRevealStatus.REVEALED
+                : PhoneRevealStatus.NOT_REQUESTED,
+              linkedinProfileUrl: extracted.linkedinUrl,
+              confidenceNote: "Apify Profile Enricher (Tier 2)",
+            },
+          });
+        }
+        decisionMakersUpdated += 1;
+      }
+    }
+
+    await recordApiUsage({
+      provider: "apify",
+      operation: "tier2:profile_enrich",
+      modelOrActor: APIFY_PROFILE_ACTOR,
+      status: "SUCCESS",
+      costUsd,
+      unitsCount: itemCount,
+      durationMs: Date.now() - startedAt,
+      searchRunId,
+    });
+
+    const refreshedDms = await prisma.decisionMaker.findMany({
+      where: { companyLeadId: lead.id },
+    });
+    const foundDirect = hasVerifiedDirectContact(refreshedDms);
+
+    const status = foundDirect
+      ? ApifyDeepScanStatus.SUCCEEDED
+      : ApifyDeepScanStatus.FAILED_OR_EMPTY;
+    const errorMsg = foundDirect
+      ? null
+      : "Apify Profile Enricher returned no verified email or phone.";
+
+    await prisma.companyLead.update({
+      where: { id: lead.id },
+      data: {
+        apifyDeepScanStatus: status,
+        apifyDeepScanError: errorMsg,
+        lastEnrichedAt: new Date(),
+      },
+    });
+
+    const leadScore = await recalculateCompanyLeadScore(lead.id);
+    return {
+      companyName: lead.companyName,
+      status,
+      skippedTier2: false,
+      hasDirectContact: foundDirect,
+      decisionMakersUpdated,
+      leadScore,
+      error: errorMsg,
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    await recordApiUsage({
+      provider: "apify",
+      operation: "tier2:profile_enrich",
+      modelOrActor: APIFY_PROFILE_ACTOR,
+      status: "ERROR",
+      durationMs: Date.now() - startedAt,
+      errorMessage: msg,
+      searchRunId,
+    });
+    await recordAppLog({
+      level: "WARN",
+      source: "apify",
+      message: `Tier 2 Apify Profile Enricher failed for ${lead.companyName}: ${msg}`,
+      metadata: {
+        companyLeadId: lead.id,
+        actorId: APIFY_PROFILE_ACTOR,
+        searchRunId,
+      },
+    });
+
+    await prisma.companyLead.update({
+      where: { id: lead.id },
+      data: {
+        apifyDeepScanStatus: ApifyDeepScanStatus.FAILED_OR_EMPTY,
+        apifyDeepScanError: msg,
+        lastEnrichedAt: new Date(),
+      },
+    });
+    const leadScore = await recalculateCompanyLeadScore(lead.id);
+
+    return {
+      companyName: lead.companyName,
+      status: ApifyDeepScanStatus.FAILED_OR_EMPTY,
+      skippedTier2: false,
+      hasDirectContact: false,
+      decisionMakersUpdated: 0,
+      leadScore,
+      error: msg,
+    };
+  }
+}
+
+export async function enrichLeadWithApifyTiers(
+  companyLeadId: string,
+  searchRunId?: string
+): Promise<ContactEnrichmentTierResult> {
+  await runTier1ContactDiscovery(companyLeadId, searchRunId);
+  return runTier2ApifyProfileEnrichment(companyLeadId, searchRunId);
+}

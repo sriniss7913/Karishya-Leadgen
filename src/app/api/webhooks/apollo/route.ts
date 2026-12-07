@@ -50,6 +50,7 @@ export async function POST(req: NextRequest) {
       where: { id: targetDm.id },
       data: {
         phoneOrWhatsapp: phone ?? targetDm.phoneOrWhatsapp,
+        phoneSource: phone ? "APOLLO" : targetDm.phoneSource,
         phoneRevealStatus: phone
           ? PhoneRevealStatus.REVEALED
           : PhoneRevealStatus.UNAVAILABLE,

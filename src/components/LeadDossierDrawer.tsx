@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import {
+  AlertTriangle,
   Ban,
   Briefcase,
   Building2,
@@ -14,7 +15,6 @@ import {
   Mail,
   MapPin,
   MessageCircle,
-  Phone,
   RefreshCw,
   Send,
   ShieldCheck,
@@ -45,6 +45,33 @@ interface LeadDossierDrawerProps {
   onLeadBlacklisted: (id: string) => void;
 }
 
+function getEmailBadgeLabel(status: string | null | undefined): string {
+  switch (status?.toLowerCase()) {
+    case "apify_verified":
+      return "Apify Verified";
+    case "scraped_verified":
+      return "Website Verified";
+    case "smtp_verified":
+      return "SMTP Verified";
+    case "verified":
+      return "Verified";
+    case "mx_valid":
+      return "MX Valid";
+    default:
+      return "Unverified";
+  }
+}
+
+function isPositiveEmailStatus(status: string | null | undefined): boolean {
+  const s = status?.toLowerCase() ?? "";
+  return (
+    s === "apify_verified" ||
+    s === "scraped_verified" ||
+    s === "smtp_verified" ||
+    s === "verified"
+  );
+}
+
 export function LeadDossierDrawer({
   lead,
   selectedModel,
@@ -55,10 +82,12 @@ export function LeadDossierDrawer({
   const [pitchDraft, setPitchDraft] = useState("");
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [isSavingPitch, setIsSavingPitch] = useState(false);
-  const [isEnriching, setIsEnriching] = useState(false);
+  const [isEnrichingApollo, setIsEnrichingApollo] = useState(false);
+  const [isRetryingApify, setIsRetryingApify] = useState(false);
+  const [confirmApolloOpen, setConfirmApolloOpen] = useState(false);
+  const [includePhoneReveal, setIncludePhoneReveal] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
   const [isBlacklisting, setIsBlacklisting] = useState(false);
-  const [revealingDmId, setRevealingDmId] = useState<string | null>(null);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [atsExportJson, setAtsExportJson] = useState<string | null>(null);
 
@@ -67,6 +96,8 @@ export function LeadDossierDrawer({
       setPitchDraft(lead.outreachPitch || "");
       setActionNotice(null);
       setAtsExportJson(null);
+      setConfirmApolloOpen(false);
+      setIncludePhoneReveal(false);
     }
   }, [lead]);
 
@@ -94,6 +125,12 @@ export function LeadDossierDrawer({
   }, [lead, onLeadUpdated]);
 
   if (!lead) return null;
+
+  const leadHasDirectContact = lead.decisionMakers.some(
+    (dm) => Boolean(dm.email?.trim()) || Boolean(dm.phoneOrWhatsapp?.trim())
+  );
+  const isFinalMissedContact =
+    lead.apifyDeepScanStatus === "FAILED_OR_EMPTY" && !leadHasDirectContact;
 
   const primaryDm = lead.decisionMakers[0] ?? null;
   const whatsappNumber = primaryDm?.phoneOrWhatsapp
@@ -153,26 +190,32 @@ export function LeadDossierDrawer({
     }
   };
 
-  const handleReEnrich = async () => {
-    setIsEnriching(true);
+  const handleManualApolloEnrich = async () => {
+    setIsEnrichingApollo(true);
     setActionNotice(null);
     try {
-      const res = await fetch(`/api/leads/${lead.id}/enrich`, {
+      const res = await fetch(`/api/leads/${lead.id}/enrich-apollo`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ model: selectedModel }),
+        body: JSON.stringify({
+          model: selectedModel,
+          includePhoneReveal,
+        }),
       });
       const data = await res.json();
       if (!res.ok) {
-        throw new Error(data.error || "Enrichment failed.");
+        throw new Error(data.error || "Apollo enrichment failed.");
       }
+      setConfirmApolloOpen(false);
       if (data.lead) {
         onLeadUpdated(data.lead);
         setPitchDraft(data.lead.outreachPitch || "");
         if (data.warning) {
           setActionNotice(data.warning);
-        } else if (data.cached) {
-          setActionNotice("Used cached Apollo enrichment (<30 days old).");
+        } else if (data.phoneRevealResult?.warning) {
+          setActionNotice(
+            `Apollo enrichment complete (+${data.decisionMakersAdded} contact(s)). ${data.phoneRevealResult.warning}`
+          );
         } else {
           setActionNotice(
             `Apollo enrichment complete (+${data.decisionMakersAdded} contact(s), Score: ${data.leadScore}/100).`
@@ -181,44 +224,42 @@ export function LeadDossierDrawer({
       }
     } catch (err) {
       setActionNotice(
-        err instanceof Error ? err.message : "Failed to enrich contacts."
+        err instanceof Error ? err.message : "Failed to enrich contacts via Apollo."
       );
     } finally {
-      setIsEnriching(false);
+      setIsEnrichingApollo(false);
     }
   };
 
-  const handleRevealPhone = async (decisionMakerId: string) => {
-    setRevealingDmId(decisionMakerId);
+  const handleRetryApify = async () => {
+    setIsRetryingApify(true);
     setActionNotice(null);
     try {
-      const res = await fetch(`/api/leads/${lead.id}/reveal-phone`, {
+      const res = await fetch(`/api/leads/${lead.id}/retry-apify`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ decisionMakerId }),
       });
       const data = await res.json();
       if (!res.ok) {
-        throw new Error(data.error || "Failed to request phone reveal.");
+        throw new Error(data.error || "Apify retry failed.");
       }
       if (data.lead) {
         onLeadUpdated(data.lead);
       }
-      if (data.warning) {
-        setActionNotice(data.warning);
-      } else if (data.status === "REVEALED") {
-        setActionNotice("Phone / WhatsApp number revealed and saved.");
+      if (data.hasDirectContact) {
+        setActionNotice(
+          "Apify Tiers 1-2 retry succeeded and recovered direct contact details."
+        );
       } else {
         setActionNotice(
-          "Fetching phone number asynchronously via Apollo webhook..."
+          data.error || "Apify retry completed but still found no direct contact."
         );
       }
     } catch (err) {
       setActionNotice(
-        err instanceof Error ? err.message : "Failed to reveal phone number."
+        err instanceof Error ? err.message : "Failed to retry Apify enrichment."
       );
     } finally {
-      setRevealingDmId(null);
+      setIsRetryingApify(false);
     }
   };
 
@@ -411,33 +452,124 @@ export function LeadDossierDrawer({
 
           {/* Decision Makers Card */}
           <section className="space-y-3">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="flex items-center gap-2 text-sm font-semibold text-slate-900">
                 <UserCheck className="h-4 w-4 text-emerald-600" />
-                HR & Decision Makers ({lead.decisionMakers.length})
+                HR &amp; Decision Makers ({lead.decisionMakers.length})
               </h3>
-              <button
-                type="button"
-                onClick={handleReEnrich}
-                disabled={isEnriching}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60"
-              >
-                {isEnriching ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <RefreshCw className="h-3.5 w-3.5" />
-                )}
-                Enrich via Apollo
-              </button>
+
+              {/* Tier 3 Manual Apollo Button ONLY on final missed contacts */}
+              {isFinalMissedContact && (
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleRetryApify()}
+                    disabled={isRetryingApify || isEnrichingApollo}
+                    className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 hover:text-indigo-700 hover:underline disabled:opacity-50"
+                  >
+                    <RefreshCw
+                      className={cn(
+                        "h-3 w-3",
+                        isRetryingApify && "animate-spin"
+                      )}
+                    />
+                    {isRetryingApify ? "Retrying Apify..." : "Retry Apify"}
+                  </button>
+
+                  <div className="relative">
+                    <button
+                      type="button"
+                      onClick={() => setConfirmApolloOpen((p) => !p)}
+                      disabled={isEnrichingApollo || isRetryingApify}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-60"
+                    >
+                      {isEnrichingApollo ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Sparkles className="h-3.5 w-3.5 text-amber-700" />
+                      )}
+                      Enrich with Apollo
+                    </button>
+
+                    {confirmApolloOpen && (
+                      <div
+                        role="dialog"
+                        aria-label="Confirm manual Apollo enrichment"
+                        className="absolute right-0 top-full z-20 mt-2 w-72 rounded-xl border border-slate-200 bg-white p-3.5 shadow-xl space-y-3"
+                      >
+                        <div className="text-xs font-semibold text-slate-900">
+                          Spend Apollo credit for {lead.companyName}?
+                        </div>
+                        <p className="text-[11px] leading-relaxed text-slate-600">
+                          Automated Apify Tiers 1 &amp; 2 found no direct
+                          contact. Running Apollo will search and match HR
+                          contacts manually.
+                        </p>
+
+                        <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs text-slate-700">
+                          <input
+                            type="checkbox"
+                            checked={includePhoneReveal}
+                            onChange={(e) =>
+                              setIncludePhoneReveal(e.target.checked)
+                            }
+                            className="h-3.5 w-3.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                          />
+                          <span>Include mobile reveal (extra credit)</span>
+                        </label>
+
+                        <div className="flex items-center justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setConfirmApolloOpen(false)}
+                            className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-slate-50"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isEnrichingApollo}
+                            onClick={() => void handleManualApolloEnrich()}
+                            className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-60"
+                          >
+                            {isEnrichingApollo ? (
+                              <>
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                                Enriching...
+                              </>
+                            ) : (
+                              "Run Apollo"
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
+
+            {isFinalMissedContact && (
+              <div className="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50/80 px-3.5 py-3 text-xs text-amber-900">
+                <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600 mt-0.5" />
+                <div>
+                  <div className="font-semibold">
+                    Automated Apify enrichment found no direct contact
+                  </div>
+                  {lead.apifyDeepScanError && (
+                    <div className="mt-0.5 text-[11px] text-amber-800">
+                      {lead.apifyDeepScanError}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
 
             {lead.decisionMakers.length === 0 ? (
               <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-4 text-center text-xs text-slate-500">
-                No HR contacts enriched yet. Click{" "}
-                <span className="font-semibold text-slate-700">
-                  Enrich via Apollo
-                </span>{" "}
-                to search HR/Talent Acquisition contacts and validate MX records.
+                {isFinalMissedContact
+                  ? "No HR contacts recovered after Apify Tiers 1 & 2. Use Enrich with Apollo above or Retry Apify."
+                  : "Apify Tier 1 & Tier 2 enrichment has not returned contacts for this lead yet."}
               </div>
             ) : (
               <div className="space-y-2.5">
@@ -481,7 +613,7 @@ export function LeadDossierDrawer({
                               <span
                                 className={cn(
                                   "inline-flex shrink-0 items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-semibold border",
-                                  dm.emailStatus === "verified"
+                                  isPositiveEmailStatus(dm.emailStatus)
                                     ? "bg-emerald-50 text-emerald-700 border-emerald-200"
                                     : dm.emailStatus === "mx_valid"
                                     ? "bg-sky-50 text-sky-700 border-sky-200"
@@ -489,11 +621,7 @@ export function LeadDossierDrawer({
                                 )}
                               >
                                 <ShieldCheck className="h-2.5 w-2.5" />
-                                {dm.emailStatus === "verified"
-                                  ? "Verified"
-                                  : dm.emailStatus === "mx_valid"
-                                  ? "MX Valid"
-                                  : "Unverified"}
+                                {getEmailBadgeLabel(dm.emailStatus)}
                               </span>
                             )}
                           </div>
@@ -516,9 +644,20 @@ export function LeadDossierDrawer({
                         <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs">
                           {dm.phoneOrWhatsapp ? (
                             <>
-                              <span className="truncate text-slate-700 font-mono">
-                                {dm.phoneOrWhatsapp}
-                              </span>
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                <span className="truncate text-slate-700 font-mono">
+                                  {dm.phoneOrWhatsapp}
+                                </span>
+                                {dm.phoneSource && (
+                                  <span className="shrink-0 rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[9px] font-semibold text-emerald-700">
+                                    {dm.phoneSource === "APIFY_LINKEDIN_ENRICHER"
+                                      ? "Apify"
+                                      : dm.phoneSource === "WEBSITE_CRAWL"
+                                      ? "Website"
+                                      : dm.phoneSource}
+                                  </span>
+                                )}
+                              </div>
                               <button
                                 type="button"
                                 onClick={() =>
@@ -537,22 +676,12 @@ export function LeadDossierDrawer({
                           ) : dm.phoneRevealStatus === "PENDING_WEBHOOK" ? (
                             <span className="inline-flex items-center gap-1.5 text-amber-700 font-medium">
                               <Loader2 className="h-3 w-3 animate-spin" />
-                              Fetching phone...
+                              Fetching phone via Apollo...
                             </span>
                           ) : (
-                            <button
-                              type="button"
-                              onClick={() => void handleRevealPhone(dm.id)}
-                              disabled={revealingDmId === dm.id}
-                              className="inline-flex w-full items-center justify-center gap-1.5 rounded bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 border border-emerald-200 hover:bg-emerald-100 disabled:opacity-60"
-                            >
-                              {revealingDmId === dm.id ? (
-                                <Loader2 className="h-3 w-3 animate-spin" />
-                              ) : (
-                                <Phone className="h-3 w-3" />
-                              )}
-                              Reveal Phone / WhatsApp
-                            </button>
+                            <span className="text-slate-400 font-mono">
+                              No direct phone found
+                            </span>
                           )}
                         </div>
                       </div>
@@ -637,7 +766,9 @@ export function LeadDossierDrawer({
             {atsExportJson && (
               <div className="mt-3 space-y-1.5">
                 <div className="flex items-center justify-between text-[11px] font-semibold text-slate-600">
-                  <span>ATS Webhook / JSON Export (/api/leads/{lead.id}/export-to-ats)</span>
+                  <span>
+                    ATS Webhook / JSON Export (/api/leads/{lead.id}/export-to-ats)
+                  </span>
                   <button
                     type="button"
                     onClick={() => handleCopy(atsExportJson, "ats-json")}

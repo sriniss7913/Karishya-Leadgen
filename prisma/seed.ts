@@ -1,4 +1,9 @@
-import { PrismaClient, LeadStatus, PhoneRevealStatus } from "@prisma/client";
+import {
+  ApifyDeepScanStatus,
+  LeadStatus,
+  PhoneRevealStatus,
+  PrismaClient,
+} from "@prisma/client";
 import { normalizeCompanyName } from "../src/lib/normalize";
 
 const prisma = new PrismaClient();
@@ -175,6 +180,7 @@ async function main() {
         status: lead.status,
         outreachPitch: lead.outreachPitch,
         lastEnrichedAt: lead.lastEnrichedAt,
+        apifyDeepScanStatus: ApifyDeepScanStatus.SUCCEEDED,
         jobSignals: {
           create: lead.jobSignals,
         },

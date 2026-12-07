@@ -49,7 +49,7 @@ const PIPELINE_STEPS: Array<{ key: SearchRunStatus; label: string }> = [
   { key: "QUEUED", label: "Queued" },
   { key: "SCRAPING_PORTALS", label: "Scraping Portals" },
   { key: "AI_FILTERING", label: "AI Filtering" },
-  { key: "ENRICHING_CONTACTS", label: "Enriching Contacts" },
+  { key: "ENRICHING_CONTACTS", label: "Apify Tiers 1 & 2" },
 ];
 
 interface ActivityEntry {
@@ -268,7 +268,7 @@ export function DiscoveryPanel({
   const missingKeys: string[] = [];
   if (!apifyConfigured) missingKeys.push("APIFY_API_TOKEN");
   if (!geminiConfigured) missingKeys.push("GEMINI_API_KEY");
-  if (!apolloConfigured) missingKeys.push("APOLLO_API_KEY");
+
 
   const activeIdx = activeRun
     ? PIPELINE_STEPS.findIndex((s) => s.key === activeRun.status)

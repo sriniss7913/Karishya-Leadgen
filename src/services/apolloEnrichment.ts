@@ -427,6 +427,7 @@ export async function enrichCompanyViaApollo(
           ...(sanitizedPhone
             ? {
                 phoneOrWhatsapp: sanitizedPhone,
+                phoneSource: "APOLLO",
                 phoneRevealStatus: PhoneRevealStatus.REVEALED,
               }
             : {}),
@@ -441,6 +442,7 @@ export async function enrichCompanyViaApollo(
           email,
           emailStatus,
           phoneOrWhatsapp: sanitizedPhone,
+          phoneSource: sanitizedPhone ? "APOLLO" : null,
           phoneRevealStatus: sanitizedPhone
             ? PhoneRevealStatus.REVEALED
             : PhoneRevealStatus.NOT_REQUESTED,
@@ -547,6 +549,7 @@ export async function triggerPhoneRevealForDecisionMaker(
       where: { id: dm.id },
       data: {
         phoneOrWhatsapp: immediateNumber,
+        phoneSource: "APOLLO",
         phoneRevealStatus: PhoneRevealStatus.REVEALED,
         apolloPersonId: res.person?.id ?? dm.apolloPersonId,
       },
