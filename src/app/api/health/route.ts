@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { GEMINI_FLASH_MODELS } from "@/lib/utils";
+import { DEFAULT_GEMINI_MODEL, GEMINI_FLASH_MODELS } from "@/lib/utils";
 
 export const dynamic = "force-dynamic";
 
@@ -28,7 +28,7 @@ export async function GET() {
     apifyConfigured,
     apolloConfigured,
     redisConfigured,
-    model: "gemini-2.5-flash",
+    model: DEFAULT_GEMINI_MODEL,
     supportedModels: GEMINI_FLASH_MODELS,
   });
 }
