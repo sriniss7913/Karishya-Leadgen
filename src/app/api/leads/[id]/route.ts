@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { LeadStatus } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
+import { guardApprovedUser } from "@/lib/auth";
 
 export const dynamic = "force-dynamic";
 
@@ -8,7 +9,10 @@ type RouteContext = {
   params: Promise<{ id: string }>;
 };
 
-export async function GET(_req: NextRequest, context: RouteContext) {
+export async function GET(req: NextRequest, context: RouteContext) {
+  const auth = await guardApprovedUser(req);
+  if (auth.errorResponse) return auth.errorResponse;
+
   const { id } = await context.params;
   try {
     const lead = await prisma.companyLead.findUnique({
@@ -33,6 +37,9 @@ export async function GET(_req: NextRequest, context: RouteContext) {
 }
 
 export async function PATCH(req: NextRequest, context: RouteContext) {
+  const auth = await guardApprovedUser(req);
+  if (auth.errorResponse) return auth.errorResponse;
+
   const { id } = await context.params;
 
   let body: {
@@ -88,7 +95,10 @@ export async function PATCH(req: NextRequest, context: RouteContext) {
   }
 }
 
-export async function DELETE(_req: NextRequest, context: RouteContext) {
+export async function DELETE(req: NextRequest, context: RouteContext) {
+  const auth = await guardApprovedUser(req);
+  if (auth.errorResponse) return auth.errorResponse;
+
   const { id } = await context.params;
   try {
     await prisma.companyLead.delete({ where: { id } });

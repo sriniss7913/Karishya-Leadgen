@@ -3,6 +3,7 @@ import { DateFilterType, SearchRunStatus } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { computeQueryHash } from "@/lib/dateFilter";
 import { enqueueSearchRun } from "@/lib/queue";
+import { guardApprovedUser } from "@/lib/auth";
 
 export const dynamic = "force-dynamic";
 
@@ -24,6 +25,9 @@ interface RunDiscoveryBody {
 const SIX_HOURS_MS = 6 * 60 * 60 * 1000;
 
 export async function POST(req: NextRequest) {
+  const auth = await guardApprovedUser(req);
+  if (auth.errorResponse) return auth.errorResponse;
+
   let body: RunDiscoveryBody;
   try {
     body = (await req.json()) as RunDiscoveryBody;

@@ -47,9 +47,9 @@ const DEFAULT_ACTORS = {
     process.env.APIFY_LINKEDIN_ACTOR?.trim() || "curious_coder/linkedin-jobs-scraper",
   Indeed: process.env.APIFY_INDEED_ACTOR?.trim() || "misceres/indeed-scraper",
   Naukri:
-    process.env.APIFY_NAUKRI_ACTOR?.trim() || "naukri-scraper/naukri-jobs-scraper",
+    process.env.APIFY_NAUKRI_ACTOR?.trim() || "epicscrapers/naukri-scraper",
   Shine:
-    process.env.APIFY_SHINE_ACTOR?.trim() || "shine-scraper/shine-jobs-scraper",
+    process.env.APIFY_SHINE_ACTOR?.trim() || "dp862/india-jobs-suite",
 };
 
 function mapLinkedInFpr(dateFilterType: DateFilterType, daysBack: number): string {

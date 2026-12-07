@@ -1,10 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { LeadStatus, Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
+import { guardApprovedUser } from "@/lib/auth";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(req: NextRequest) {
+  const auth = await guardApprovedUser(req);
+  if (auth.errorResponse) return auth.errorResponse;
+
   try {
     const sp = req.nextUrl.searchParams;
     const statusParam = sp.get("status");

@@ -150,3 +150,17 @@ model DecisionMaker {
 
   @@index([companyLeadId])
 }
+
+model User {
+  id             String   @id @default(uuid()) @db.Uuid
+  email          String   @unique
+  fullName       String   @map("full_name")
+  hashedPassword String   @map("hashed_password")
+  role           String   @default("user")
+  isApproved     Boolean  @default(false) @map("is_approved")
+  isActive       Boolean  @default(true) @map("is_active")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  @@index([email])
+  @@index([isApproved, isActive])
+}

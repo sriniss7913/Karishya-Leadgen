@@ -53,9 +53,12 @@ services:
       APIFY_API_TOKEN: ${APIFY_API_TOKEN:-}
       APIFY_LINKEDIN_ACTOR: ${APIFY_LINKEDIN_ACTOR:-curious_coder/linkedin-jobs-scraper}
       APIFY_INDEED_ACTOR: ${APIFY_INDEED_ACTOR:-misceres/indeed-scraper}
-      APIFY_NAUKRI_ACTOR: ${APIFY_NAUKRI_ACTOR:-naukri-scraper/naukri-jobs-scraper}
-      APIFY_SHINE_ACTOR: ${APIFY_SHINE_ACTOR:-shine-scraper/shine-jobs-scraper}
+      APIFY_NAUKRI_ACTOR: ${APIFY_NAUKRI_ACTOR:-epicscrapers/naukri-scraper}
+      APIFY_SHINE_ACTOR: ${APIFY_SHINE_ACTOR:-dp862/india-jobs-suite}
       APOLLO_API_KEY: ${APOLLO_API_KEY:-}
+      SECRET_KEY: ${SECRET_KEY:-change-me-to-a-long-random-secret-key}
+      ACCESS_TOKEN_EXPIRE_MINUTES: ${ACCESS_TOKEN_EXPIRE_MINUTES:-1440}
+      INITIAL_ADMIN_EMAIL: ${INITIAL_ADMIN_EMAIL:-}
     healthcheck:
       test:
         [
@@ -90,8 +93,8 @@ services:
       APIFY_API_TOKEN: ${APIFY_API_TOKEN:-}
       APIFY_LINKEDIN_ACTOR: ${APIFY_LINKEDIN_ACTOR:-curious_coder/linkedin-jobs-scraper}
       APIFY_INDEED_ACTOR: ${APIFY_INDEED_ACTOR:-misceres/indeed-scraper}
-      APIFY_NAUKRI_ACTOR: ${APIFY_NAUKRI_ACTOR:-naukri-scraper/naukri-jobs-scraper}
-      APIFY_SHINE_ACTOR: ${APIFY_SHINE_ACTOR:-shine-scraper/shine-jobs-scraper}
+      APIFY_NAUKRI_ACTOR: ${APIFY_NAUKRI_ACTOR:-epicscrapers/naukri-scraper}
+      APIFY_SHINE_ACTOR: ${APIFY_SHINE_ACTOR:-dp862/india-jobs-suite}
       APOLLO_API_KEY: ${APOLLO_API_KEY:-}
 
 volumes:

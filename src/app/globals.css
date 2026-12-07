@@ -8,6 +8,18 @@
   }
 }
 
+/* Prevent underlying page scroll while native modal <dialog> is open */
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  background: rgb(15 23 42 / 0.45);
+  backdrop-filter: blur(2px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
 /* Subtle custom scrollbars for split inbox and drawer */
 ::-webkit-scrollbar {
   width: 6px;

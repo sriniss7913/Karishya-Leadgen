@@ -1,6 +1,8 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
   Briefcase,
   Building2,
@@ -8,14 +10,17 @@ import {
   Filter,
   Inbox,
   Loader2,
+  LogOut,
   Mail,
   Phone,
   Search,
   Settings2,
+  Shield,
   Sparkles,
   UserCheck,
 } from "lucide-react";
 import { LinkedInIcon } from "@/components/LinkedInIcon";
+import type { PublicUserDTO } from "@/types/auth";
 import type {
   CompanyLeadDTO,
   KpiStatsDTO,
@@ -36,6 +41,11 @@ import {
 type ActiveTab = "inbox" | "campaigns";
 
 export default function DashboardPage() {
+  const router = useRouter();
+
+  const [currentUser, setCurrentUser] = useState<PublicUserDTO | null>(null);
+  const [authChecking, setAuthChecking] = useState(true);
+
   const [activeTab, setActiveTab] = useState<ActiveTab>("inbox");
 
   const [leads, setLeads] = useState<CompanyLeadDTO[]>([]);
@@ -65,6 +75,12 @@ export default function DashboardPage() {
   const [minScoreFilter, setMinScoreFilter] = useState("0");
   const [searchFilter, setSearchFilter] = useState("");
 
+  const redirectToLogin = useCallback(async () => {
+    await fetch("/api/auth/logout", { method: "POST" }).catch(() => undefined);
+    router.replace("/login");
+    router.refresh();
+  }, [router]);
+
   const fetchHealth = useCallback(async () => {
     try {
       const res = await fetch("/api/health");
@@ -93,6 +109,10 @@ export default function DashboardPage() {
       if (searchFilter.trim()) params.set("search", searchFilter.trim());
 
       const res = await fetch(`/api/leads?${params.toString()}`);
+      if (res.status === 401 || res.status === 403) {
+        await redirectToLogin();
+        return;
+      }
       const data = await res.json();
       if (res.ok) {
         setLeads(data.leads ?? []);
@@ -106,13 +126,29 @@ export default function DashboardPage() {
     } finally {
       setLoading(false);
     }
-  }, [statusFilter, portalFilter, locationFilter, minScoreFilter, searchFilter]);
+  }, [
+    statusFilter,
+    portalFilter,
+    locationFilter,
+    minScoreFilter,
+    searchFilter,
+    redirectToLogin,
+  ]);
 
   const fetchCampaignsAndBlacklist = useCallback(async () => {
     const [campRes, blRes] = await Promise.all([
       fetch("/api/campaigns"),
       fetch("/api/leads?blacklisted=true"),
     ]);
+    if (
+      campRes.status === 401 ||
+      campRes.status === 403 ||
+      blRes.status === 401 ||
+      blRes.status === 403
+    ) {
+      await redirectToLogin();
+      return;
+    }
     if (campRes.ok) {
       const campData = await campRes.json();
       setCampaigns(campData.campaigns ?? []);
@@ -121,20 +157,50 @@ export default function DashboardPage() {
       const blData = await blRes.json();
       setBlacklistedLeads(blData.leads ?? []);
     }
-  }, []);
+  }, [redirectToLogin]);
 
   const refreshAll = useCallback(async () => {
     await Promise.all([fetchInbox(), fetchCampaignsAndBlacklist(), fetchHealth()]);
   }, [fetchInbox, fetchCampaignsAndBlacklist, fetchHealth]);
 
   useEffect(() => {
-    void fetchHealth();
-    void fetchCampaignsAndBlacklist();
-  }, [fetchHealth, fetchCampaignsAndBlacklist]);
+    let active = true;
+    (async () => {
+      try {
+        const res = await fetch("/api/auth/me");
+        if (!res.ok) {
+          await redirectToLogin();
+          return;
+        }
+        const data = await res.json();
+        if (!data.user) {
+          await redirectToLogin();
+          return;
+        }
+        if (active) {
+          setCurrentUser(data.user as PublicUserDTO);
+          setAuthChecking(false);
+        }
+      } catch {
+        if (active) await redirectToLogin();
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, [redirectToLogin]);
 
   useEffect(() => {
+    if (!currentUser) return;
+    void fetchHealth();
+    void fetchCampaignsAndBlacklist();
+  }, [currentUser, fetchHealth, fetchCampaignsAndBlacklist]);
+
+  useEffect(() => {
+    if (!currentUser) return;
     void fetchInbox();
-  }, [fetchInbox]);
+  }, [currentUser, fetchInbox]);
 
   const handleLeadUpdated = (updated: CompanyLeadDTO) => {
     setLeads((prev) => prev.map((l) => (l.id === updated.id ? updated : l)));
@@ -147,6 +213,17 @@ export default function DashboardPage() {
     setSelectedLead(null);
     void refreshAll();
   };
+
+  if (authChecking || !currentUser) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center">
+        <div className="flex items-center gap-2.5 text-sm font-medium text-slate-600">
+          <Loader2 className="h-5 w-5 animate-spin text-indigo-600" />
+          Verifying workspace access...
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col">
@@ -162,47 +239,84 @@ export default function DashboardPage() {
                 Karishya LeadGen AI
               </h1>
               <p className="text-[11px] text-slate-500">
-                B2B Hiring Signal Discovery & HR Enrichment Engine
+                B2B Hiring Signal Discovery &amp; HR Enrichment Engine
               </p>
             </div>
           </div>
 
-          <nav className="flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-100/80 p-1">
-            <button
-              type="button"
-              onClick={() => setActiveTab("inbox")}
-              className={cn(
-                "inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition",
-                activeTab === "inbox"
-                  ? "bg-white text-indigo-700 shadow-sm"
-                  : "text-slate-600 hover:text-slate-900"
-              )}
+          <div className="flex flex-wrap items-center gap-3">
+            <nav
+              aria-label="Primary navigation"
+              className="flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-100/80 p-1"
             >
-              <Inbox className="h-3.5 w-3.5" />
-              Lead Inbox
-              <span className="rounded-full bg-indigo-50 px-1.5 py-0.5 text-[10px] font-mono text-indigo-700">
-                {kpis.totalActive}
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab("campaigns")}
-              className={cn(
-                "inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition",
-                activeTab === "campaigns"
-                  ? "bg-white text-indigo-700 shadow-sm"
-                  : "text-slate-600 hover:text-slate-900"
-              )}
-            >
-              <Settings2 className="h-3.5 w-3.5" />
-              Campaigns & Blacklist
-              {kpis.blacklistedCount > 0 && (
-                <span className="rounded-full bg-slate-200 px-1.5 py-0.5 text-[10px] font-mono text-slate-700">
-                  {kpis.blacklistedCount}
+              <button
+                type="button"
+                onClick={() => setActiveTab("inbox")}
+                className={cn(
+                  "inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition",
+                  activeTab === "inbox"
+                    ? "bg-white text-indigo-700 shadow-sm"
+                    : "text-slate-600 hover:text-slate-900"
+                )}
+              >
+                <Inbox className="h-3.5 w-3.5" />
+                Lead Inbox
+                <span className="rounded-full bg-indigo-50 px-1.5 py-0.5 text-[10px] font-mono text-indigo-700">
+                  {kpis.totalActive}
                 </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab("campaigns")}
+                className={cn(
+                  "inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition",
+                  activeTab === "campaigns"
+                    ? "bg-white text-indigo-700 shadow-sm"
+                    : "text-slate-600 hover:text-slate-900"
+                )}
+              >
+                <Settings2 className="h-3.5 w-3.5" />
+                Campaigns &amp; Blacklist
+                {kpis.blacklistedCount > 0 && (
+                  <span className="rounded-full bg-slate-200 px-1.5 py-0.5 text-[10px] font-mono text-slate-700">
+                    {kpis.blacklistedCount}
+                  </span>
+                )}
+              </button>
+              {currentUser.role === "admin" && (
+                <Link
+                  href="/admin/users"
+                  className="inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold text-slate-600 transition hover:bg-white hover:text-indigo-700 hover:shadow-sm"
+                >
+                  <Shield className="h-3.5 w-3.5" />
+                  Admin Panel
+                </Link>
               )}
-            </button>
-          </nav>
+            </nav>
+
+            <div className="flex items-center gap-2 border-l border-slate-200 pl-3">
+              <div className="hidden sm:block text-right">
+                <div className="text-xs font-semibold text-slate-800">
+                  {currentUser.full_name}
+                </div>
+                <div className="text-[10px] font-mono uppercase text-slate-500">
+                  {currentUser.role === "admin" ? (
+                    <span className="text-indigo-600">Admin</span>
+                  ) : (
+                    "Member"
+                  )}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => void redirectToLogin()}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 hover:text-rose-700"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                Sign Out
+              </button>
+            </div>
+          </div>
         </div>
       </header>
 
@@ -335,7 +449,7 @@ export default function DashboardPage() {
                   <thead>
                     <tr className="border-b border-slate-200 bg-slate-50/40 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
                       <th className="px-5 py-3">Company</th>
-                      <th className="px-4 py-3">Open Roles & Portals</th>
+                      <th className="px-4 py-3">Open Roles &amp; Portals</th>
                       <th className="px-4 py-3">Top Decision Maker</th>
                       <th className="px-4 py-3">Contacts</th>
                       <th className="px-4 py-3">Score</th>
