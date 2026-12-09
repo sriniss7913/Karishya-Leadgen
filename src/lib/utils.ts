@@ -64,3 +64,62 @@ export function resolveGeminiModel(input?: string | null): GeminiFlashModelId {
   const matched = GEMINI_FLASH_MODELS.find((m) => m.id === input);
   return matched ? matched.id : DEFAULT_GEMINI_MODEL;
 }
+
+export const USD_TO_INR_RATE = (() => {
+  const raw = Number(process.env.NEXT_PUBLIC_USD_TO_INR || 85);
+  return Number.isFinite(raw) && raw > 0 ? raw : 85;
+})();
+
+export function formatInrAmount(
+  inrAmount: number,
+  options?: { minimumFractionDigits?: number; maximumFractionDigits?: number }
+): string {
+  const safe = Number.isFinite(inrAmount) ? inrAmount : 0;
+  return `₹${safe.toLocaleString("en-IN", {
+    minimumFractionDigits: options?.minimumFractionDigits ?? 2,
+    maximumFractionDigits: options?.maximumFractionDigits ?? 2,
+  })}`;
+}
+
+export function formatInrFromUsd(
+  usdAmount: number,
+  options?: { minimumFractionDigits?: number; maximumFractionDigits?: number }
+): string {
+  const safeUsd = Number.isFinite(usdAmount) ? usdAmount : 0;
+  return formatInrAmount(safeUsd * USD_TO_INR_RATE, options);
+}
+
+export function formatPostedShortDate(
+  isoOrDate: string | Date | null | undefined
+): string {
+  if (!isoOrDate) return "Unknown";
+  const date = typeof isoOrDate === "string" ? new Date(isoOrDate) : isoOrDate;
+  if (Number.isNaN(date.getTime())) return "Unknown";
+
+  const shortDate = date.toLocaleDateString("en-US", {
+    month: "short",
+    day: "numeric",
+  });
+
+  const now = new Date();
+  const startOfToday = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate()
+  ).getTime();
+  const startOfTarget = new Date(
+    date.getFullYear(),
+    date.getMonth(),
+    date.getDate()
+  ).getTime();
+  const diffDays = Math.round((startOfToday - startOfTarget) / 86_400_000);
+
+  if (diffDays <= 0) return `Today · ${shortDate}`;
+  if (diffDays === 1) return `1d ago · ${shortDate}`;
+  if (diffDays < 30) return `${diffDays}d ago · ${shortDate}`;
+  return date.toLocaleDateString("en-US", {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  });
+}

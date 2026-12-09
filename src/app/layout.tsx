@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { Inter, JetBrains_Mono } from "next/font/google";
+import { DiscoveryProgressProvider } from "@/components/DiscoveryProgressContext";
 import "./globals.css";
 
 const inter = Inter({
@@ -26,7 +27,7 @@ export default function RootLayout({
   return (
     <html lang="en" className={`${inter.variable} ${jetbrainsMono.variable}`}>
       <body className="font-sans min-h-screen bg-slate-50 text-slate-900">
-        {children}
+        <DiscoveryProgressProvider>{children}</DiscoveryProgressProvider>
       </body>
     </html>
   );

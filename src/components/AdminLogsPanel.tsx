@@ -13,7 +13,7 @@ import {
   Trash2,
 } from "lucide-react";
 import type { AppLogDTO, AppLogLevel } from "@/types/admin";
-import { cn } from "@/lib/utils";
+import { cn, formatInrFromUsd } from "@/lib/utils";
 
 type LevelFilter = "ALL" | AppLogLevel;
 type LogViewTab = "activity" | "usage" | "system";
@@ -417,7 +417,7 @@ export function AdminLogsPanel() {
                   <th scope="col" className="px-4 py-2.5">User</th>
                   <th scope="col" className="px-4 py-2.5">Provider / Op</th>
                   <th scope="col" className="px-4 py-2.5">Credits</th>
-                  <th scope="col" className="px-4 py-2.5">Model / Est USD</th>
+                  <th scope="col" className="px-4 py-2.5">Model / Est INR</th>
                   <th scope="col" className="px-5 py-2.5">Status</th>
                 </tr>
               </thead>
@@ -458,7 +458,7 @@ export function AdminLogsPanel() {
                         {u.creditsUsed}
                       </td>
                       <td className="px-4 py-3 whitespace-nowrap font-mono text-slate-600">
-                        {u.model ?? "—"} (${u.estimatedUsd.toFixed(4)})
+                        {u.model ?? "—"} ({formatInrFromUsd(u.estimatedUsd)})
                       </td>
                       <td className="px-5 py-3 whitespace-nowrap">
                         <span

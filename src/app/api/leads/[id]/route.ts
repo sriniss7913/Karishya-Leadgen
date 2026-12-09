@@ -135,8 +135,25 @@ export async function DELETE(req: NextRequest, context: RouteContext) {
 
   const { id } = await context.params;
   try {
+    const existing = await prisma.companyLead.findUnique({
+      where: { id },
+      select: { id: true, companyName: true },
+    });
+
+    if (!existing) {
+      return NextResponse.json({ error: "Lead not found." }, { status: 404 });
+    }
+
     await prisma.companyLead.delete({ where: { id } });
-    return NextResponse.json({ deleted: true });
+
+    await recordActivityLog({
+      userId: auth.user.id,
+      action: "LEAD_DELETED",
+      details: `${auth.user.email} removed lead ${existing.companyName}.`,
+      metadata: { deletedLeadId: id, companyName: existing.companyName },
+    });
+
+    return NextResponse.json({ ok: true, deletedId: id });
   } catch (err) {
     console.error("DELETE /api/leads/[id] failed:", err);
     return NextResponse.json(

@@ -7,7 +7,7 @@ import {
   Calendar,
   CheckCircle2,
   Clock,
-  DollarSign,
+  IndianRupee,
   Loader2,
   Radar,
   RefreshCw,
@@ -15,6 +15,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import { ChipInput } from "@/components/ChipInput";
+import { useDiscoveryProgress } from "@/components/DiscoveryProgressContext";
 import type {
   DateFilterType,
   SearchRunDTO,
@@ -25,21 +26,17 @@ import {
   DEFAULT_INDUSTRY_DOMAIN,
 } from "@/lib/industryDomains";
 import {
-  GEMINI_FLASH_MODELS,
   PORTAL_OPTIONS,
   cn,
-  type GeminiFlashModelId,
+  formatInrFromUsd,
 } from "@/lib/utils";
 
 interface DiscoveryPanelProps {
   geminiConfigured: boolean;
   apifyConfigured: boolean;
   apolloConfigured: boolean;
-  isAdmin: boolean;
   remainingCredits: number | null;
   dailyApiLimit: number;
-  selectedModel: GeminiFlashModelId;
-  onModelChange: (model: GeminiFlashModelId) => void;
   onDiscoveryCompleted: (dateFilterType?: DateFilterType) => Promise<void>;
   onQuotaUpdated?: () => Promise<void>;
 }
@@ -57,14 +54,8 @@ const PIPELINE_STEPS: Array<{ key: SearchRunStatus; label: string }> = [
   { key: "QUEUED", label: "Queued" },
   { key: "SCRAPING_PORTALS", label: "Scraping Portals" },
   { key: "AI_FILTERING", label: "AI Filtering" },
-  { key: "ENRICHING_CONTACTS", label: "Apify Tiers 1 & 2" },
+  { key: "ENRICHING_CONTACTS", label: "Contact Waterfall" },
 ];
-
-interface ActivityEntry {
-  id: string;
-  time: string;
-  text: string;
-}
 
 function formatElapsed(seconds: number): string {
   const mins = Math.floor(seconds / 60);
@@ -76,17 +67,27 @@ export function DiscoveryPanel({
   geminiConfigured,
   apifyConfigured,
   apolloConfigured,
-  isAdmin,
   remainingCredits,
   dailyApiLimit,
-  selectedModel,
-  onModelChange,
   onDiscoveryCompleted,
   onQuotaUpdated,
 }: DiscoveryPanelProps) {
+  const {
+    activeRun,
+    isRunning,
+    elapsedSec,
+    errorMsg,
+    activityLog,
+    startTrackingRun,
+    setErrorMsg,
+    appendActivity,
+    resetActivity,
+  } = useDiscoveryProgress();
+
   const [industryDomain, setIndustryDomain] = useState<string>(
     DEFAULT_INDUSTRY_DOMAIN
   );
+  const [targetRoles, setTargetRoles] = useState<string[]>([]);
   const [locations, setLocations] = useState<string[]>([
     "Chennai",
     "Coimbatore",
@@ -103,23 +104,9 @@ export function DiscoveryPanel({
     useState<DateFilterType>("PAST_7D");
   const [customStartDate, setCustomStartDate] = useState<string>("");
   const [customEndDate, setCustomEndDate] = useState<string>("");
-  const [jobsPerPortal, setJobsPerPortal] = useState<25 | 50>(25);
-
-  const [isRunning, setIsRunning] = useState(false);
-  const [activeRun, setActiveRun] = useState<SearchRunDTO | null>(null);
   const [isCachedHit, setIsCachedHit] = useState(false);
-  const [elapsedSec, setElapsedSec] = useState(0);
-  const [activityLog, setActivityLog] = useState<ActivityEntry[]>([]);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const logContainerRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    if (!isRunning) return;
-    const interval = setInterval(() => setElapsedSec((p) => p + 1), 1000);
-    return () => clearInterval(interval);
-  }, [isRunning]);
 
   useEffect(() => {
     if (logContainerRef.current) {
@@ -127,83 +114,19 @@ export function DiscoveryPanel({
     }
   }, [activityLog]);
 
-  useEffect(() => {
-    return () => {
-      if (pollTimerRef.current) clearTimeout(pollTimerRef.current);
-    };
-  }, []);
-
-  const appendActivity = (text: string) => {
-    const time = new Date().toLocaleTimeString("en-IN", {
-      hour12: false,
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
-    });
-    setActivityLog((prev) => {
-      if (prev.length > 0 && prev[prev.length - 1].text === text) return prev;
-      return [
-        ...prev,
-        {
-          id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-          time,
-          text,
-        },
-      ].slice(-20);
-    });
-  };
-
   const togglePortal = (portal: string) => {
     setPortals((prev) =>
       prev.includes(portal) ? prev.filter((p) => p !== portal) : [...prev, portal]
     );
   };
 
-  const pollRunStatus = async (runId: string) => {
-    try {
-      const res = await fetch(`/api/discovery/status/${runId}`);
-      const data = await res.json();
-      if (!res.ok || !data.searchRun) {
-        throw new Error(data.error || "Failed to check discovery run status.");
-      }
-
-      const run = data.searchRun as SearchRunDTO;
-      setActiveRun(run);
-      if (run.statusMessage) {
-        appendActivity(run.statusMessage);
-      }
-
-      if (run.status === "COMPLETED") {
-        setIsRunning(false);
-        await onDiscoveryCompleted(run.dateFilterType);
-        return;
-      }
-
-      if (run.status === "FAILED") {
-        setIsRunning(false);
-        setErrorMsg(run.errorMessage || "Discovery pipeline failed.");
-        return;
-      }
-
-      pollTimerRef.current = setTimeout(() => {
-        void pollRunStatus(runId);
-      }, 1500);
-    } catch (err) {
-      setIsRunning(false);
-      setErrorMsg(
-        err instanceof Error ? err.message : "Error polling discovery status."
-      );
-    }
-  };
-
   const handleRunDiscovery = async (forceRefresh = false) => {
-    if (pollTimerRef.current) clearTimeout(pollTimerRef.current);
     setErrorMsg(null);
     setIsCachedHit(false);
 
     if (!industryDomain || locations.length === 0 || portals.length === 0) {
       setErrorMsg(
-        "Select an Industry Domain, at least one Location, and one Job Portal to run discovery."
+        "Select an Industry Domain, at least one Location, and at least one Job Portal to run discovery."
       );
       return;
     }
@@ -213,14 +136,10 @@ export function DiscoveryPanel({
       return;
     }
 
-    setIsRunning(true);
-    setElapsedSec(0);
-    setActivityLog([]);
-    appendActivity(
-      `Submitting ${dateFilterType.replace(/_/g, " ")} scan (${jobsPerPortal} jobs/portal)...`
+    const perPortal = Math.max(1, Math.ceil(100 / portals.length));
+    resetActivity(
+      `Submitting ${dateFilterType.replace(/_/g, " ")} scan (100 Leads / Run — ${perPortal}/portal across ${portals.join(", ")})...`
     );
-
-    const maxChargeUsd = jobsPerPortal === 50 ? 0.5 : 0.25;
 
     try {
       const res = await fetch("/api/discovery/run", {
@@ -228,7 +147,7 @@ export function DiscoveryPanel({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           industryDomain,
-          targetRoles: [],
+          targetRoles,
           locations,
           portals,
           excludeConsultancies,
@@ -239,9 +158,7 @@ export function DiscoveryPanel({
             dateFilterType === "CUSTOM_RANGE" && customEndDate
               ? customEndDate
               : null,
-          jobsPerPortal,
-          maxChargeUsd,
-          ...(isAdmin ? { model: selectedModel } : {}),
+          maxChargeUsd: 1.0,
           forceRefresh,
         }),
       });
@@ -260,11 +177,10 @@ export function DiscoveryPanel({
       if (onQuotaUpdated) void onQuotaUpdated();
 
       const run = data.searchRun as SearchRunDTO;
-      setActiveRun(run);
+      startTrackingRun(run);
 
       if (data.cached) {
         setIsCachedHit(true);
-        setIsRunning(false);
         appendActivity(
           "Loaded cached results from matching search run within last 6 hours (0 credits charged)."
         );
@@ -273,11 +189,9 @@ export function DiscoveryPanel({
       }
 
       appendActivity(
-        `Run ${run.id.slice(0, 8)} queued via ${data.queuedVia ?? "worker"}. Polling live progress...`
+        `Run ${run.id.slice(0, 8)} queued via ${data.queuedVia ?? "worker"}. Live progress persists across tabs...`
       );
-      void pollRunStatus(data.searchRunId);
     } catch (err) {
-      setIsRunning(false);
       setErrorMsg(
         err instanceof Error ? err.message : "Failed to run discovery."
       );
@@ -288,12 +202,13 @@ export function DiscoveryPanel({
   if (!apifyConfigured) missingKeys.push("APIFY_API_TOKEN");
   if (!geminiConfigured) missingKeys.push("GEMINI_API_KEY");
 
-
   const activeIdx = activeRun
     ? PIPELINE_STEPS.findIndex((s) => s.key === activeRun.status)
     : -1;
   const isCompleted = activeRun?.status === "COMPLETED";
   const progressPercent = activeRun?.progressPercent ?? (isRunning ? 5 : 0);
+  const perPortalShare =
+    portals.length > 0 ? Math.max(1, Math.ceil(100 / portals.length)) : 100;
 
   return (
     <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
@@ -307,40 +222,18 @@ export function DiscoveryPanel({
               <h2 className="text-base font-semibold text-slate-900">
                 Run Production Lead Discovery
               </h2>
-              <span className="inline-flex items-center gap-1 rounded-full bg-indigo-50 px-2 py-0.5 text-[11px] font-medium text-indigo-700 border border-indigo-200">
+              <span className="inline-flex items-center gap-1 rounded-full bg-indigo-50 px-2.5 py-0.5 text-[11px] font-semibold text-indigo-700 border border-indigo-200">
                 <Sparkles className="h-3 w-3" />
-                {isAdmin ? `Apify Tiers 1 & 2 + ${selectedModel}` : "Apify Tiers 1 & 2 + AI Qualification"}
+                100 Leads / Run
               </span>
             </div>
             <p className="text-xs text-slate-500 mt-0.5">
-              Extracts date-filtered jobs via Apify, filters consultancies with
-              Gemini, and enriches verified HR contacts via Apollo + MX checks.
+              Extracts date-filtered jobs across selected portals, enriches contacts via Gemini Search + MX/SMTP, and archives datasets to S3.
             </p>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          {isAdmin && (
-          <div className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5">
-            <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-              AI
-            </span>
-            <select
-              value={selectedModel}
-              onChange={(e) => onModelChange(e.target.value as GeminiFlashModelId)}
-              disabled={isRunning}
-              aria-label="Gemini Qualification Model"
-              className="bg-transparent text-xs font-semibold text-slate-800 focus:outline-none disabled:opacity-60"
-            >
-              {GEMINI_FLASH_MODELS.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.label}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          )}
 
           <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100">
             <input
@@ -413,9 +306,9 @@ export function DiscoveryPanel({
         </div>
       )}
 
-      {/* Search Chips + Portals */}
+      {/* Search Inputs + Portals */}
       <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-12">
-        <div className="lg:col-span-5 space-y-1.5">
+        <div className="lg:col-span-3 space-y-1.5">
           <label className="block text-xs font-semibold uppercase tracking-wide text-slate-600">
             Industry Domain
           </label>
@@ -423,7 +316,7 @@ export function DiscoveryPanel({
             value={industryDomain}
             onChange={(e) => setIndustryDomain(e.target.value)}
             aria-label="Industry Domain"
-            className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2.5 text-sm font-medium text-slate-800 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/15"
+            className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-800 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/15"
           >
             {CANONICAL_INDUSTRY_DOMAINS.map((domain) => (
               <option key={domain} value={domain}>
@@ -432,11 +325,21 @@ export function DiscoveryPanel({
             ))}
           </select>
           <p className="text-[11px] text-slate-500">
-            Searches job boards by domain keywords and classifies new companies automatically.
+            Categorizes newly found companies by sector.
           </p>
         </div>
 
-        <div className="lg:col-span-4">
+        <div className="lg:col-span-3">
+          <ChipInput
+            label="Role / Keywords (Optional)"
+            values={targetRoles}
+            onChange={setTargetRoles}
+            placeholder="e.g. React, Plant Head"
+            suggestions={["React Developer", "Sales Manager", "Plant Head", "HR Manager"]}
+          />
+        </div>
+
+        <div className="lg:col-span-3">
           <ChipInput
             label="Target Cities / Clusters"
             values={locations}
@@ -448,7 +351,7 @@ export function DiscoveryPanel({
 
         <div className="lg:col-span-3 space-y-1.5">
           <label className="block text-xs font-semibold uppercase tracking-wide text-slate-600">
-            Job Portals
+            Job Portals ({portals.length} selected)
           </label>
           <div className="grid grid-cols-2 gap-2">
             {PORTAL_OPTIONS.map((portal) => {
@@ -483,7 +386,7 @@ export function DiscoveryPanel({
         </div>
       </div>
 
-      {/* Date Posted Timeframe + Max Cost / Limit Controls */}
+      {/* Date Posted Timeframe + Fixed 100 Leads / Run INR Cap */}
       <div className="mt-4 rounded-lg border border-slate-200 bg-slate-50/80 p-3 flex flex-wrap items-end gap-4">
         <div className="space-y-1">
           <label className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-600">
@@ -536,22 +439,18 @@ export function DiscoveryPanel({
           </div>
         )}
 
-        <div className="ml-auto space-y-1">
-          <label className="flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wide text-slate-600">
-            <DollarSign className="h-3.5 w-3.5 text-emerald-600" />
-            Max Cost / Limit
-          </label>
-          <select
-            value={jobsPerPortal}
-            onChange={(e) =>
-              setJobsPerPortal(Number(e.target.value) === 50 ? 50 : 25)
-            }
-            aria-label="Max jobs per portal"
-            className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 focus:border-indigo-500 focus:outline-none"
-          >
-            <option value={25}>25 jobs / portal ($0.25 cap)</option>
-            <option value={50}>50 jobs / portal ($0.50 cap)</option>
-          </select>
+        <div className="ml-auto space-y-1 text-right">
+          <div className="flex items-center justify-end gap-1 text-[11px] font-semibold uppercase tracking-wide text-slate-600">
+            <IndianRupee className="h-3.5 w-3.5 text-emerald-600" />
+            Batch Target &amp; Budget Cap
+          </div>
+          <div className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800">
+            <span>100 Leads / Run</span>
+            <span className="text-slate-300">•</span>
+            <span className="font-normal text-slate-600">
+              {perPortalShare}/portal ({formatInrFromUsd(1.0)} cap)
+            </span>
+          </div>
         </div>
       </div>
 

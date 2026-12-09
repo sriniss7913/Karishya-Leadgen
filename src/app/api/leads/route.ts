@@ -4,6 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { guardApprovedUser } from "@/lib/auth";
 import { resolveDateWindow } from "@/lib/dateFilter";
 import { CANONICAL_INDUSTRY_DOMAINS } from "@/lib/industryDomains";
+import { recordActivityLog } from "@/lib/telemetry";
 
 export const dynamic = "force-dynamic";
 
@@ -29,6 +30,7 @@ export async function GET(req: NextRequest) {
     const blacklistedParam = sp.get("blacklisted");
     const postedWithinParam = sp.get("postedWithin");
     const industryDomainParam = sp.get("industryDomain");
+    const sortByParam = sp.get("sortBy");
 
     const isBlacklisted = blacklistedParam === "true";
 
@@ -171,9 +173,26 @@ export async function GET(req: NextRequest) {
       domainCounts[row.industryDomain] = row._count._all;
     }
 
-    const leads = dateCutoff
+    const filteredLeads = dateCutoff
       ? rawLeads.filter((l) => l.jobSignals.length > 0)
       : rawLeads;
+
+    const leads =
+      sortByParam === "postedAt"
+        ? [...filteredLeads].sort((a, b) => {
+            const aTs = a.jobSignals[0]?.postedAt
+              ? new Date(a.jobSignals[0].postedAt).getTime()
+              : a.jobSignals[0]?.discoveredAt
+              ? new Date(a.jobSignals[0].discoveredAt).getTime()
+              : 0;
+            const bTs = b.jobSignals[0]?.postedAt
+              ? new Date(b.jobSignals[0].postedAt).getTime()
+              : b.jobSignals[0]?.discoveredAt
+              ? new Date(b.jobSignals[0].discoveredAt).getTime()
+              : 0;
+            return bTs - aTs;
+          })
+        : filteredLeads;
 
     return NextResponse.json({
       leads,
@@ -190,6 +209,56 @@ export async function GET(req: NextRequest) {
     console.error("GET /api/leads failed:", err);
     return NextResponse.json(
       { error: "Failed to load leads from database." },
+      { status: 500 }
+    );
+  }
+}
+
+export async function DELETE(req: NextRequest) {
+  const auth = await guardApprovedUser(req);
+  if (auth.errorResponse) return auth.errorResponse;
+
+  let body: { leadIds?: unknown };
+  try {
+    body = await req.json();
+  } catch {
+    return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
+  }
+
+  const leadIds = Array.isArray(body.leadIds)
+    ? Array.from(
+        new Set(body.leadIds.map((id) => String(id).trim()).filter(Boolean))
+      )
+    : [];
+
+  if (leadIds.length === 0) {
+    return NextResponse.json(
+      { error: "Provide at least one lead ID to delete." },
+      { status: 400 }
+    );
+  }
+
+  try {
+    const result = await prisma.companyLead.deleteMany({
+      where: { id: { in: leadIds } },
+    });
+
+    await recordActivityLog({
+      userId: auth.user.id,
+      action: "BULK_LEAD_DELETED",
+      details: `${auth.user.email} removed ${result.count} lead(s).`,
+      metadata: { deletedCount: result.count, leadIds },
+    });
+
+    return NextResponse.json({
+      ok: true,
+      deletedCount: result.count,
+      deletedIds: leadIds,
+    });
+  } catch (err) {
+    console.error("DELETE /api/leads failed:", err);
+    return NextResponse.json(
+      { error: "Failed to delete selected leads." },
       { status: 500 }
     );
   }

@@ -6,29 +6,56 @@ import { enqueueSearchRun } from "@/lib/queue";
 import { guardApprovedUser } from "@/lib/auth";
 import { getConfiguredGeminiModel } from "@/lib/settings";
 import { recordActivityLog, recordAppLog } from "@/lib/telemetry";
-import { isSupportedGeminiModel } from "@/lib/utils";
+import { PORTAL_OPTIONS } from "@/lib/utils";
 import { resolveCanonicalDomain } from "@/lib/industryDomains";
 import { enforceApiQuota, quotaErrorResponse } from "@/lib/quota";
 
 export const dynamic = "force-dynamic";
+
+const TOTAL_LEADS_PER_RUN = 100;
 
 interface RunDiscoveryBody {
   industryDomain?: string;
   targetRoles?: string[];
   locations?: string[];
   portals?: string[];
+  platforms?: string[];
   excludeConsultancies?: boolean;
   dateFilterType?: DateFilterType;
+  postedWithin?: string;
   customStartDate?: string | null;
   customEndDate?: string | null;
   jobsPerPortal?: number;
   maxChargeUsd?: number;
-  model?: string;
   forceRefresh?: boolean;
   campaignId?: string;
 }
 
 const SIX_HOURS_MS = 6 * 60 * 60 * 1000;
+
+function normalizeDateFilter(
+  dateFilterType?: DateFilterType,
+  postedWithin?: string
+): DateFilterType {
+  const validDateFilters = Object.values(DateFilterType);
+  if (dateFilterType && validDateFilters.includes(dateFilterType)) {
+    return dateFilterType;
+  }
+  switch ((postedWithin || "").toLowerCase().trim()) {
+    case "24h":
+      return DateFilterType.PAST_24H;
+    case "3d":
+      return DateFilterType.PAST_3D;
+    case "7d":
+      return DateFilterType.PAST_7D;
+    case "14d":
+      return DateFilterType.PAST_14D;
+    case "30d":
+      return DateFilterType.PAST_30D;
+    default:
+      return DateFilterType.PAST_7D;
+  }
+}
 
 export async function POST(req: NextRequest) {
   const auth = await guardApprovedUser(req);
@@ -53,39 +80,45 @@ export async function POST(req: NextRequest) {
   const locations = Array.isArray(body.locations)
     ? body.locations.map((l) => String(l).trim()).filter(Boolean)
     : [];
-  const portals = Array.isArray(body.portals)
-    ? body.portals.map((p) => String(p).trim()).filter(Boolean)
-    : ["LinkedIn", "Naukri", "Shine", "Indeed"];
+
+  const rawSelectedPortals = Array.isArray(body.portals)
+    ? body.portals
+    : Array.isArray(body.platforms)
+    ? body.platforms
+    : [];
+  const allowedPortalMap = new Map<string, string>(
+    PORTAL_OPTIONS.map((p) => [p.toLowerCase(), p])
+  );
+  const portals = Array.from(
+    new Set(
+      rawSelectedPortals
+        .map((p) => allowedPortalMap.get(String(p).trim().toLowerCase()))
+        .filter((p): p is string => Boolean(p))
+    )
+  );
+
   const excludeConsultancies =
     body.excludeConsultancies !== undefined
       ? Boolean(body.excludeConsultancies)
       : true;
 
-  const validDateFilters = Object.values(DateFilterType);
-  const dateFilterType =
-    body.dateFilterType && validDateFilters.includes(body.dateFilterType)
-      ? body.dateFilterType
-      : DateFilterType.PAST_7D;
-
-  const jobsPerPortal =
-    body.jobsPerPortal === 50 || body.jobsPerPortal === 25
-      ? body.jobsPerPortal
-      : 25;
-  const maxChargeUsd =
-    typeof body.maxChargeUsd === "number" && body.maxChargeUsd > 0
-      ? Math.min(5, body.maxChargeUsd)
-      : jobsPerPortal === 50
-      ? 0.5
-      : 0.25;
+  const dateFilterType = normalizeDateFilter(body.dateFilterType, body.postedWithin);
 
   if (locations.length === 0 || portals.length === 0) {
     return NextResponse.json(
       {
-        error: "Please provide at least one City / Cluster location and one job portal.",
+        error: "Please select at least one City / Cluster location and one job portal.",
       },
       { status: 400 }
     );
   }
+
+  // Strict 100 leads per search run distributed evenly across selected portals only
+  const jobsPerPortal = Math.max(1, Math.ceil(TOTAL_LEADS_PER_RUN / portals.length));
+  const maxChargeUsd =
+    typeof body.maxChargeUsd === "number" && body.maxChargeUsd > 0
+      ? Math.min(5, body.maxChargeUsd)
+      : 1.0;
 
   if (
     dateFilterType === DateFilterType.CUSTOM_RANGE &&
@@ -131,18 +164,8 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    const configuredModel = await getConfiguredGeminiModel();
-    if (
-      body.model !== undefined &&
-      body.model !== null &&
-      body.model !== configuredModel &&
-      auth.user.role !== "admin"
-    ) {
-      return NextResponse.json(
-        { error: "Only administrators can select or override the AI model." },
-        { status: 403 }
-      );
-    }
+    // Active AI model comes strictly from Admin SystemSetting configuration
+    const activeModel = await getConfiguredGeminiModel();
 
     // Enforce Apify domain scrape cost = 5 credits
     const quota = await enforceApiQuota(auth.user.id, 5);
@@ -175,14 +198,9 @@ export async function POST(req: NextRequest) {
         maxChargeUsd,
         status: SearchRunStatus.QUEUED,
         progressPercent: 5,
-        statusMessage: `Queued ${industryDomain} extraction (${locations.join(", ")})...`,
+        statusMessage: `Queued ${industryDomain} (100 leads across ${portals.join(", ")})...`,
       },
     });
-
-    const activeModel =
-      auth.user.role === "admin" && isSupportedGeminiModel(body.model)
-        ? body.model
-        : configuredModel;
 
     const queueInfo = await enqueueSearchRun(searchRun.id, activeModel);
 

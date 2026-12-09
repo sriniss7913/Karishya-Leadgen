@@ -159,12 +159,12 @@ export async function executeSearchRun(
         });
       }
 
-      // Stage 3: Step 4 Strict Paid Apify Profile Gate ($0.05 cap; skipped if Steps 1-3 found email/phone) (65% -> 90%)
+      // Stage 3: Step 4 Strict Paid Apify Profile Gate (skipped if Steps 1-3 found email/phone) (65% -> 90%)
       await prisma.searchRun.update({
         where: { id: run.id },
         data: {
           progressPercent: 65,
-          statusMessage: `Running strict LinkedIn Profile gate (dev_fusion, skipped when email/phone exists) for ${totalLeads} lead(s)...`,
+          statusMessage: `Running strict LinkedIn Profile gate (skipped when email/phone exists) for ${totalLeads} lead(s)...`,
         },
       });
 

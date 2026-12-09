@@ -8,15 +8,15 @@ import {
   ArrowUpRight,
   CheckCircle2,
   Cpu,
-  DollarSign,
   Globe,
+  IndianRupee,
   Loader2,
   RefreshCw,
   Webhook,
   Zap,
 } from "lucide-react";
 import type { ApiStatsResponseDTO } from "@/types/admin";
-import { cn, formatRelativeDate } from "@/lib/utils";
+import { cn, formatInrFromUsd, formatRelativeDate } from "@/lib/utils";
 
 type RangeOption = "24h" | "7d" | "30d" | "all";
 
@@ -183,10 +183,10 @@ export function AdminApiStatsPanel() {
               accent="bg-violet-50 border-violet-100"
             />
             <SummaryCard
-              label="Apify Billed Cost"
-              value={`$${stats.summary.costUsd.toFixed(4)}`}
+              label="Apify Billed Cost (INR)"
+              value={formatInrFromUsd(stats.summary.costUsd)}
               sub={`Avg latency ${stats.summary.avgDurationMs} ms`}
-              icon={<DollarSign className="h-4 w-4 text-amber-600" />}
+              icon={<IndianRupee className="h-4 w-4 text-amber-600" />}
               accent="bg-amber-50 border-amber-100"
             />
           </section>
@@ -290,9 +290,9 @@ export function AdminApiStatsPanel() {
                       </strong>
                     </span>
                     <span>
-                      USD Cost:{" "}
+                      INR Cost:{" "}
                       <strong className="font-mono text-amber-700">
-                        ${p.costUsd.toFixed(4)}
+                        {formatInrFromUsd(p.costUsd)}
                       </strong>
                     </span>
                   </div>
@@ -359,7 +359,7 @@ export function AdminApiStatsPanel() {
                       Units
                     </th>
                     <th scope="col" className="px-4 py-2.5 text-right">
-                      Cost USD
+                      Cost (INR)
                     </th>
                     <th scope="col" className="px-5 py-2.5 text-right">
                       Avg Latency
@@ -417,7 +417,7 @@ export function AdminApiStatsPanel() {
                           {formatNumber(op.unitsCount)}
                         </td>
                         <td className="px-4 py-2.5 text-right font-mono text-slate-700">
-                          {op.costUsd > 0 ? `$${op.costUsd.toFixed(4)}` : "—"}
+                          {op.costUsd > 0 ? formatInrFromUsd(op.costUsd) : "—"}
                         </td>
                         <td className="px-5 py-2.5 text-right font-mono text-slate-600">
                           {op.avgDurationMs} ms
@@ -522,7 +522,7 @@ export function AdminApiStatsPanel() {
                             : "—"}
                         </td>
                         <td className="px-4 py-2.5 text-right font-mono text-slate-700">
-                          {ev.cost_usd > 0 ? `$${ev.cost_usd.toFixed(4)}` : ""}
+                          {ev.cost_usd > 0 ? formatInrFromUsd(ev.cost_usd) : ""}
                           {ev.cost_usd > 0 && ev.units_count > 0 ? " · " : ""}
                           {ev.units_count > 0 ? `${ev.units_count} items` : ev.cost_usd > 0 ? "" : "—"}
                         </td>

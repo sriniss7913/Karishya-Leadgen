@@ -22,6 +22,7 @@ import {
   Shield,
   Sparkles,
   Table2,
+  Trash2,
   UserCheck,
   Zap,
 } from "lucide-react";
@@ -46,6 +47,7 @@ import {
   DEFAULT_GEMINI_MODEL,
   PORTAL_OPTIONS,
   cn,
+  formatPostedShortDate,
   resolveGeminiModel,
   type GeminiFlashModelId,
 } from "@/lib/utils";
@@ -80,7 +82,7 @@ export default function DashboardPage() {
   const [apolloConfigured, setApolloConfigured] = useState(true);
   const [dbError, setDbError] = useState<string | null>(null);
 
-  // Inbox Filters & View Mode
+  // Inbox Filters, Sorting & View Mode
   const [viewMode, setViewMode] = useState<"table" | "domains">("table");
   const [industryDomainFilter, setIndustryDomainFilter] = useState("ALL");
   const [domainCounts, setDomainCounts] = useState<Record<string, number>>({});
@@ -90,6 +92,10 @@ export default function DashboardPage() {
   const [minScoreFilter, setMinScoreFilter] = useState("0");
   const [postedWithinFilter, setPostedWithinFilter] = useState("ALL");
   const [searchFilter, setSearchFilter] = useState("");
+  const [sortBy, setSortBy] = useState<"score" | "postedAt">("postedAt");
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [bulkDeleting, setBulkDeleting] = useState(false);
+  const [removingLeadId, setRemovingLeadId] = useState<string | null>(null);
 
   const redirectToLogin = useCallback(async () => {
     await fetch("/api/auth/logout", { method: "POST" }).catch(() => undefined);
@@ -143,6 +149,7 @@ export default function DashboardPage() {
       if (minScoreFilter !== "0") params.set("minScore", minScoreFilter);
       if (postedWithinFilter !== "ALL") params.set("postedWithin", postedWithinFilter);
       if (searchFilter.trim()) params.set("search", searchFilter.trim());
+      params.set("sortBy", sortBy);
 
       const res = await fetch(`/api/leads?${params.toString()}`);
       if (res.status === 401 || res.status === 403) {
@@ -151,13 +158,14 @@ export default function DashboardPage() {
       }
       const data = await res.json();
       if (res.ok) {
-        setLeads(data.leads ?? []);
+        const fetched = (data.leads ?? []) as CompanyLeadDTO[];
+        setLeads(fetched);
+        const validSet = new Set(fetched.map((l) => l.id));
+        setSelectedIds((prev) => prev.filter((id) => validSet.has(id)));
         if (data.kpis) setKpis(data.kpis);
         if (data.domainCounts) setDomainCounts(data.domainCounts);
         setSelectedLead((prev) =>
-          prev
-            ? (data.leads as CompanyLeadDTO[]).find((l) => l.id === prev.id) ?? prev
-            : null
+          prev ? fetched.find((l) => l.id === prev.id) ?? prev : null
         );
       }
     } finally {
@@ -171,6 +179,7 @@ export default function DashboardPage() {
     minScoreFilter,
     postedWithinFilter,
     searchFilter,
+    sortBy,
     redirectToLogin,
   ]);
 
@@ -256,22 +265,16 @@ export default function DashboardPage() {
     void fetchInbox();
   }, [currentUser, fetchInbox]);
 
-  const handleAdminModelChange = useCallback(
-    async (nextModel: GeminiFlashModelId) => {
-      setSelectedModel(nextModel);
-      if (currentUser?.role !== "admin") return;
-      try {
-        await fetch("/api/admin/settings", {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ geminiModel: nextModel }),
-        });
-      } catch {
-        // Non-fatal UI sync
-      }
-    },
-    [currentUser]
-  );
+  useEffect(() => {
+    const onCompleted = (e: Event) => {
+      const detail = (e as CustomEvent<{ searchRun?: { dateFilterType?: DateFilterType } }>)
+        .detail;
+      void handleDiscoveryCompleted(detail?.searchRun?.dateFilterType);
+    };
+    window.addEventListener("karishya:discovery-completed", onCompleted);
+    return () =>
+      window.removeEventListener("karishya:discovery-completed", onCompleted);
+  }, [handleDiscoveryCompleted]);
 
   const handleLeadUpdated = (updated: CompanyLeadDTO) => {
     setLeads((prev) => prev.map((l) => (l.id === updated.id ? updated : l)));
@@ -281,26 +284,114 @@ export default function DashboardPage() {
 
   const handleLeadBlacklisted = (id: string) => {
     setLeads((prev) => prev.filter((l) => l.id !== id));
+    setSelectedIds((prev) => prev.filter((item) => item !== id));
     setSelectedLead(null);
     void refreshAll();
   };
 
+  const toggleSelectAll = () => {
+    if (leads.length === 0) return;
+    if (selectedIds.length === leads.length) {
+      setSelectedIds([]);
+    } else {
+      setSelectedIds(leads.map((l) => l.id));
+    }
+  };
+
+  const toggleSelectRow = (id: string) => {
+    setSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  };
+
+  const handleRemoveSingleLead = async (lead: CompanyLeadDTO) => {
+    if (
+      !window.confirm(
+        `Remove "${lead.companyName}" from the active lead pool?`
+      )
+    ) {
+      return;
+    }
+
+    setRemovingLeadId(lead.id);
+    try {
+      const res = await fetch(`/api/leads/${lead.id}`, {
+        method: "DELETE",
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        setDbError(data.error || "Failed to remove lead.");
+        return;
+      }
+      setLeads((prev) => prev.filter((l) => l.id !== lead.id));
+      setSelectedIds((prev) => prev.filter((id) => id !== lead.id));
+      if (selectedLead?.id === lead.id) {
+        setSelectedLead(null);
+      }
+      void refreshAll();
+    } catch {
+      setDbError("Network error while removing lead.");
+    } finally {
+      setRemovingLeadId(null);
+    }
+  };
+
+  const handleBulkDelete = async () => {
+    if (selectedIds.length === 0) return;
+    if (
+      !window.confirm(
+        `Permanently delete ${selectedIds.length} selected lead(s) from PostgreSQL?`
+      )
+    ) {
+      return;
+    }
+
+    setBulkDeleting(true);
+    try {
+      const res = await fetch("/api/leads/bulk-delete", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ leadIds: selectedIds }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setDbError(data.error || "Bulk delete failed.");
+        return;
+      }
+      const deletedSet = new Set(selectedIds);
+      setLeads((prev) => prev.filter((l) => !deletedSet.has(l.id)));
+      if (selectedLead && deletedSet.has(selectedLead.id)) {
+        setSelectedLead(null);
+      }
+      setSelectedIds([]);
+      void refreshAll();
+    } catch {
+      setDbError("Network error while deleting selected leads.");
+    } finally {
+      setBulkDeleting(false);
+    }
+  };
+
   const [exportingCsv, setExportingCsv] = useState(false);
 
-  const handleExportCsv = async () => {
+  const handleExportCsv = async (leadIdsOverride?: string[]) => {
     setExportingCsv(true);
     try {
       const res = await fetch("/api/leads/export", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          industryDomain: industryDomainFilter,
-          status: statusFilter,
-          portal: portalFilter,
-          location: locationFilter.trim(),
-          minScore: Number(minScoreFilter) || 0,
-          search: searchFilter.trim(),
-        }),
+        body: JSON.stringify(
+          leadIdsOverride && leadIdsOverride.length > 0
+            ? { leadIds: leadIdsOverride }
+            : {
+                industryDomain: industryDomainFilter,
+                status: statusFilter,
+                portal: portalFilter,
+                location: locationFilter.trim(),
+                minScore: Number(minScoreFilter) || 0,
+                search: searchFilter.trim(),
+              }
+        ),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -490,11 +581,8 @@ export default function DashboardPage() {
               geminiConfigured={geminiConfigured}
               apifyConfigured={apifyConfigured}
               apolloConfigured={apolloConfigured}
-              isAdmin={currentUser.role === "admin"}
               remainingCredits={currentUser.remaining_credits}
               dailyApiLimit={currentUser.daily_api_limit}
-              selectedModel={selectedModel}
-              onModelChange={handleAdminModelChange}
               onDiscoveryCompleted={handleDiscoveryCompleted}
               onQuotaUpdated={refreshCurrentUser}
             />
@@ -647,9 +735,74 @@ export default function DashboardPage() {
                       <option value="PAST_14D">Posted: Past 14d</option>
                       <option value="PAST_30D">Posted: Past 30d</option>
                     </select>
+
+                    <select
+                      value={sortBy}
+                      onChange={(e) =>
+                        setSortBy(e.target.value as "score" | "postedAt")
+                      }
+                      className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 focus:border-indigo-500 focus:outline-none"
+                      aria-label="Sort leads by"
+                    >
+                      <option value="postedAt">Sort: Newest Posted</option>
+                      <option value="score">Sort: Lead Score</option>
+                    </select>
                   </div>
                 </div>
               </div>
+
+              {/* Sticky Bulk Action Bar */}
+              {viewMode === "table" && selectedIds.length > 0 && (
+                <div className="sticky top-14 z-20 flex flex-wrap items-center justify-between gap-3 border-b border-indigo-200 bg-indigo-50 px-5 py-2.5 text-xs">
+                  <div className="flex items-center gap-2 font-semibold text-indigo-900">
+                    <span className="rounded-full bg-indigo-600 px-2 py-0.5 font-mono text-[11px] text-white">
+                      {selectedIds.length}
+                    </span>
+                    <span>
+                      {selectedIds.length === 1
+                        ? "1 lead selected"
+                        : `${selectedIds.length} leads selected`}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedIds([])}
+                      className="ml-2 text-[11px] font-medium text-indigo-700 hover:underline"
+                    >
+                      Clear selection
+                    </button>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={exportingCsv}
+                      onClick={() => void handleExportCsv(selectedIds)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-300 bg-white px-3 py-1.5 text-xs font-semibold text-indigo-700 shadow-sm hover:bg-indigo-100/50 disabled:opacity-60"
+                    >
+                      {exportingCsv ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Download className="h-3.5 w-3.5" />
+                      )}
+                      Export Selected (CSV)
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={bulkDeleting}
+                      onClick={() => void handleBulkDelete()}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-rose-700 disabled:opacity-60"
+                    >
+                      {bulkDeleting ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Trash2 className="h-3.5 w-3.5" />
+                      )}
+                      {bulkDeleting ? "Deleting..." : "Delete Selected"}
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {viewMode === "domains" ? (
                 <div className="p-5">
@@ -716,22 +869,37 @@ export default function DashboardPage() {
                   <table className="w-full table-fixed border-collapse text-left text-xs">
                     <thead>
                       <tr className="border-b border-slate-200 bg-slate-100/80 text-[11px] font-semibold uppercase tracking-wider text-slate-600">
-                        <th className="w-[22%] border-r border-slate-200 px-3.5 py-2.5">
+                        <th className="w-[4%] border-r border-slate-200 px-3 py-2.5 text-center">
+                          <input
+                            type="checkbox"
+                            aria-label="Select all visible leads"
+                            checked={
+                              leads.length > 0 &&
+                              selectedIds.length === leads.length
+                            }
+                            onChange={toggleSelectAll}
+                            className="h-3.5 w-3.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                          />
+                        </th>
+                        <th className="w-[19%] border-r border-slate-200 px-3.5 py-2.5">
                           Company
                         </th>
-                        <th className="w-[24%] border-r border-slate-200 px-3.5 py-2.5">
+                        <th className="w-[22%] border-r border-slate-200 px-3.5 py-2.5">
                           Contact &amp; +91 WhatsApp
                         </th>
-                        <th className="w-[17%] border-r border-slate-200 px-3.5 py-2.5">
+                        <th className="w-[15%] border-r border-slate-200 px-3.5 py-2.5">
                           Industry Domain
                         </th>
-                        <th className="w-[14%] border-r border-slate-200 px-3.5 py-2.5">
+                        <th className="w-[12%] border-r border-slate-200 px-3.5 py-2.5">
                           Location
                         </th>
-                        <th className="w-[12%] border-r border-slate-200 px-3.5 py-2.5">
+                        <th className="w-[11%] border-r border-slate-200 px-3.5 py-2.5">
+                          Posted Date
+                        </th>
+                        <th className="w-[9%] border-r border-slate-200 px-3.5 py-2.5">
                           Status
                         </th>
-                        <th className="w-[11%] px-3.5 py-2.5 text-right">
+                        <th className="w-[8%] px-3 py-2.5 text-right">
                           Quick Actions
                         </th>
                       </tr>
@@ -740,7 +908,7 @@ export default function DashboardPage() {
                       {loading ? (
                         <tr>
                           <td
-                            colSpan={6}
+                            colSpan={8}
                             className="px-5 py-12 text-center text-xs text-slate-500"
                           >
                             <Loader2 className="mx-auto mb-2 h-5 w-5 animate-spin text-indigo-600" />
@@ -750,7 +918,7 @@ export default function DashboardPage() {
                       ) : leads.length === 0 ? (
                         <tr>
                           <td
-                            colSpan={6}
+                            colSpan={8}
                             className="px-5 py-12 text-center text-xs text-slate-500"
                           >
                             No hiring companies match your current filters. Try
@@ -762,9 +930,12 @@ export default function DashboardPage() {
                           const uniquePortals = Array.from(
                             new Set(lead.jobSignals.map((j) => j.portalSource))
                           );
-                          const topDm = lead.decisionMakers[0];
-                          const whatsappDigits = topDm?.phoneOrWhatsapp
-                            ? formatWhatsAppNumber(topDm.phoneOrWhatsapp)
+                          const dmWithPhone = lead.decisionMakers.find((d) =>
+                            Boolean(d.phoneOrWhatsapp?.trim())
+                          );
+                          const topDm = dmWithPhone ?? lead.decisionMakers[0];
+                          const whatsappDigits = dmWithPhone?.phoneOrWhatsapp
+                            ? formatWhatsAppNumber(dmWithPhone.phoneOrWhatsapp)
                             : "";
                           const staticPitch =
                             lead.outreachPitch?.trim() ||
@@ -778,12 +949,15 @@ export default function DashboardPage() {
                             ? `https://wa.me/${whatsappDigits}?text=${encodeURIComponent(
                                 staticPitch
                               )}`
-                            : `https://wa.me/?text=${encodeURIComponent(
-                                staticPitch
-                              )}`;
+                            : "";
                           const primaryLocation =
                             lead.jobSignals[0]?.location || "India";
+                          const latestJob = lead.jobSignals[0];
+                          const postedLabel = formatPostedShortDate(
+                            latestJob?.postedAt ?? latestJob?.discoveredAt
+                          );
                           const isSelected = selectedLead?.id === lead.id;
+                          const isChecked = selectedIds.includes(lead.id);
 
                           return (
                             <tr
@@ -791,9 +965,23 @@ export default function DashboardPage() {
                               onClick={() => setSelectedLead(lead)}
                               className={cn(
                                 "cursor-pointer transition hover:bg-indigo-50/40",
-                                isSelected && "bg-indigo-50/70"
+                                isSelected && "bg-indigo-50/70",
+                                isChecked && !isSelected && "bg-indigo-50/30"
                               )}
                             >
+                              <td
+                                className="border-r border-slate-100 px-3 py-2.5 align-top text-center"
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                <input
+                                  type="checkbox"
+                                  aria-label={`Select ${lead.companyName}`}
+                                  checked={isChecked}
+                                  onChange={() => toggleSelectRow(lead.id)}
+                                  className="mt-0.5 h-3.5 w-3.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                                />
+                              </td>
+
                               <td className="border-r border-slate-100 px-3.5 py-2.5 align-top">
                                 <div className="truncate font-semibold text-slate-900">
                                   {lead.companyName}
@@ -870,6 +1058,17 @@ export default function DashboardPage() {
                               </td>
 
                               <td className="border-r border-slate-100 px-3.5 py-2.5 align-top">
+                                <div className="truncate font-medium text-slate-700">
+                                  {postedLabel}
+                                </div>
+                                {latestJob?.portalSource && (
+                                  <div className="mt-0.5 truncate text-[10px] text-slate-400">
+                                    via {latestJob.portalSource}
+                                  </div>
+                                )}
+                              </td>
+
+                              <td className="border-r border-slate-100 px-3.5 py-2.5 align-top">
                                 <div className="flex flex-col items-start gap-1">
                                   <LeadStatusBadge status={lead.status} />
                                   <LeadScoreBadge score={lead.leadScore} />
@@ -877,35 +1076,44 @@ export default function DashboardPage() {
                               </td>
 
                               <td
-                                className="px-3.5 py-2.5 align-top text-right"
+                                className="px-3 py-2.5 align-top text-right"
                                 onClick={(e) => e.stopPropagation()}
                               >
                                 <div className="inline-flex items-center justify-end gap-1.5">
-                                  <a
-                                    href={waHref}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    title={
-                                      whatsappDigits
-                                        ? `WhatsApp +${whatsappDigits}`
-                                        : "Open WhatsApp Web with static pitch"
-                                    }
-                                    className={cn(
-                                      "inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold transition",
-                                      whatsappDigits
-                                        ? "bg-emerald-600 text-white hover:bg-emerald-700"
-                                        : "border border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
-                                    )}
-                                  >
-                                    <MessageCircle className="h-3 w-3" />
-                                    WA
-                                  </a>
+                                  {whatsappDigits ? (
+                                    <a
+                                      href={waHref}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      title={`WhatsApp +${whatsappDigits}`}
+                                      className="inline-flex items-center justify-center rounded-md bg-emerald-600 p-1.5 text-white shadow-sm transition hover:bg-emerald-700"
+                                    >
+                                      <MessageCircle className="h-3.5 w-3.5" />
+                                    </a>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      disabled
+                                      title="No WhatsApp/phone number available yet"
+                                      className="inline-flex items-center justify-center rounded-md border border-slate-200 bg-slate-100 p-1.5 text-slate-400 cursor-not-allowed"
+                                    >
+                                      <MessageCircle className="h-3.5 w-3.5" />
+                                    </button>
+                                  )}
+
                                   <button
                                     type="button"
-                                    onClick={() => setSelectedLead(lead)}
-                                    className="rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                                    disabled={removingLeadId === lead.id}
+                                    onClick={() => void handleRemoveSingleLead(lead)}
+                                    title={`Remove ${lead.companyName}`}
+                                    aria-label={`Remove ${lead.companyName}`}
+                                    className="inline-flex items-center justify-center rounded-md border border-slate-200 bg-white p-1.5 text-slate-500 transition hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-50"
                                   >
-                                    Open
+                                    {removingLeadId === lead.id ? (
+                                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                    ) : (
+                                      <Trash2 className="h-3.5 w-3.5" />
+                                    )}
                                   </button>
                                 </div>
                               </td>

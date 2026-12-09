@@ -28,6 +28,9 @@ export async function POST(req: NextRequest, context: RouteContext) {
 
     const quota = await enforceApiQuota(auth.user.id, 5);
 
+    const portalCount = Math.max(1, campaign.portals.length);
+    const jobsPerPortal = Math.max(1, Math.ceil(100 / portalCount));
+
     const queryHash = computeQueryHash({
       industryDomain: campaign.industryDomain,
       targetRoles: campaign.targetRoles,
@@ -35,7 +38,7 @@ export async function POST(req: NextRequest, context: RouteContext) {
       portals: campaign.portals,
       excludeConsultancies: true,
       dateFilterType: campaign.dateFilterType,
-      jobsPerPortal: 25,
+      jobsPerPortal,
     });
 
     const searchRun = await prisma.searchRun.create({
@@ -47,10 +50,10 @@ export async function POST(req: NextRequest, context: RouteContext) {
         locations: campaign.locations,
         portals: campaign.portals,
         excludeConsultancies: true,
-        jobsPerPortal: 25,
+        jobsPerPortal,
         queryHash,
         dateFilterType: campaign.dateFilterType,
-        maxChargeUsd: 0.25,
+        maxChargeUsd: 1.0,
         status: SearchRunStatus.QUEUED,
         progressPercent: 5,
         statusMessage: `Queued campaign "${campaign.name}" (${campaign.industryDomain})...`,

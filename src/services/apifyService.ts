@@ -6,11 +6,14 @@ import {
   resolveDateWindow,
   type DateWindow,
 } from "@/lib/dateFilter";
+import { PORTAL_OPTIONS } from "@/lib/utils";
 import { recordApiUsage, recordAppLog } from "@/lib/telemetry";
 import {
   getDomainSearchKeywords,
   resolveCanonicalDomain,
 } from "@/lib/industryDomains";
+
+const TOTAL_LEADS_PER_RUN = 100;
 
 export interface ApifyJobItem {
   companyName: string;
@@ -292,24 +295,46 @@ function normalizeApifyRecord(
   };
 }
 
+function extractCustomRoleTerms(
+  targetRoles: string[],
+  domain: string
+): string[] {
+  return targetRoles
+    .map((r) => r.trim())
+    .filter((r) => Boolean(r) && r.toLowerCase() !== domain.toLowerCase());
+}
+
+function matchesRoleKeywords(
+  jobTitle: string,
+  descriptionSnippet: string | undefined,
+  customRoleTerms: string[]
+): boolean {
+  if (customRoleTerms.length === 0) return true;
+  const hay = `${jobTitle} ${descriptionSnippet ?? ""}`.toLowerCase();
+  return customRoleTerms.some((term) => {
+    const clean = term.toLowerCase().trim();
+    if (!clean) return false;
+    if (hay.includes(clean)) return true;
+    // Match when all meaningful words (>=2 chars) of multi-word role appear in title/snippet
+    const tokens = clean.split(/\s+/).filter((w) => w.length >= 2);
+    return tokens.length > 0 && tokens.every((t) => hay.includes(t));
+  });
+}
+
 function buildActorInputForPortal(
   portal: string,
   params: ApifyExtractionParams,
-  window: DateWindow
+  window: DateWindow,
+  portalLimit: number
 ): { actorId: string; input: Record<string, unknown> } {
-  const jobsLimit = params.jobsPerPortal ?? 25;
+  const jobsLimit = Math.max(1, portalLimit);
   const domain = resolveCanonicalDomain(params.industryDomain);
   const domainKeywords = getDomainSearchKeywords(domain);
+  const customRoleTerms = extractCustomRoleTerms(params.targetRoles, domain);
   const searchTerms =
-    params.targetRoles.length > 0 &&
-    !(
-      params.targetRoles.length === 1 &&
-      params.targetRoles[0].toLowerCase() === domain.toLowerCase()
-    )
-      ? params.targetRoles
-      : domainKeywords;
+    customRoleTerms.length > 0 ? customRoleTerms : domainKeywords;
   const combinedQuery = searchTerms
-    .slice(0, 3)
+    .slice(0, 4)
     .map((t) => (t.includes(" ") ? `"${t}"` : t))
     .join(" OR ");
   const rolesQuery = searchTerms.join(" OR ");
@@ -317,7 +342,7 @@ function buildActorInputForPortal(
     params.locations.length > 0 ? params.locations : ["India"]
   ).slice(0, 3);
   const perUrlLimit = Math.max(
-    5,
+    1,
     Math.ceil(jobsLimit / cappedLocations.length)
   );
   const primaryLocation = cappedLocations[0] || "India";
@@ -374,11 +399,15 @@ function buildActorInputForPortal(
   }
 
   // Shine
+  const shineAge = mapNaukriShineAge(params.dateFilterType, window.daysBack);
   return {
     actorId: DEFAULT_ACTORS.Shine,
     input: {
       keyword: rolesQuery,
       location: primaryLocation,
+      jobAge: String(shineAge),
+      freshness: String(shineAge),
+      sort: "date",
       boards: ["shine"],
       maxItemsPerBoard: jobsLimit,
       dedupe: true,
@@ -387,8 +416,8 @@ function buildActorInputForPortal(
 }
 
 /**
- * Extracts date-filtered job postings across selected portals via Apify Actors,
- * enforcing per-run USD cost caps and exact post-fetch date boundaries.
+ * Extracts date-filtered, role-matched job postings strictly from selected portals
+ * via Apify Actors, enforcing 100-lead batch distribution and exact date/role boundaries.
  */
 export async function extractJobsViaApify(
   params: ApifyExtractionParams
@@ -406,6 +435,28 @@ export async function extractJobsViaApify(
     };
   }
 
+  const allowedPortalMap = new Map<string, string>(
+    PORTAL_OPTIONS.map((p) => [p.toLowerCase(), p])
+  );
+  const portals = Array.from(
+    new Set(
+      (params.portals ?? [])
+        .map((p) => allowedPortalMap.get(String(p).trim().toLowerCase()))
+        .filter((p): p is string => Boolean(p))
+    )
+  );
+
+  // Strict platform isolation: never run unrequested platforms
+  if (portals.length === 0) {
+    return {
+      jobs: [],
+      rawDatasets: [],
+      warnings: ["No valid job portals selected; skipping Apify extraction."],
+      skippedDueToMissingToken: false,
+      filteredOutByDate: 0,
+    };
+  }
+
   const client = new ApifyClient({ token });
   const window = resolveDateWindow(
     params.dateFilterType,
@@ -413,14 +464,23 @@ export async function extractJobsViaApify(
     params.customEndDate
   );
 
-  const portals =
-    params.portals.length > 0 ? params.portals : ["LinkedIn", "Indeed"];
-  const maxChargeUsd = params.maxChargeUsd ?? 0.25;
+  const portalTarget = Math.max(
+    1,
+    Math.ceil(TOTAL_LEADS_PER_RUN / portals.length)
+  );
+  const domain = resolveCanonicalDomain(params.industryDomain);
+  const customRoleTerms = extractCustomRoleTerms(params.targetRoles, domain);
+  const maxChargeUsd = params.maxChargeUsd ?? 1.0;
   const fallbackLocation = params.locations.join(", ") || "India";
 
   const portalResults = await Promise.allSettled(
     portals.map(async (portal) => {
-      const { actorId, input } = buildActorInputForPortal(portal, params, window);
+      const { actorId, input } = buildActorInputForPortal(
+        portal,
+        params,
+        window,
+        portalTarget
+      );
       const startedAt = Date.now();
       try {
         const run = await client.actor(actorId).call(input, {
@@ -455,7 +515,7 @@ export async function extractJobsViaApify(
         }
 
         const { items } = await client.dataset(run.defaultDatasetId).listItems({
-          limit: params.jobsPerPortal ?? 25,
+          limit: portalTarget,
         });
 
         const normalized: ApifyJobItem[] = [];
@@ -473,7 +533,19 @@ export async function extractJobsViaApify(
             filteredCount += 1;
             continue;
           }
+
+          if (
+            !matchesRoleKeywords(
+              mapped.jobTitle,
+              mapped.descriptionSnippet,
+              customRoleTerms
+            )
+          ) {
+            continue;
+          }
+
           normalized.push(mapped);
+          if (normalized.length >= portalTarget) break;
         }
 
         await recordApiUsage({
@@ -487,7 +559,12 @@ export async function extractJobsViaApify(
           searchRunId: params.searchRunId,
         });
 
-        return { portal, rawItems: items as unknown[], items: normalized, filteredCount };
+        return {
+          portal,
+          rawItems: items as unknown[],
+          items: normalized,
+          filteredCount,
+        };
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         await recordApiUsage({
@@ -533,7 +610,7 @@ export async function extractJobsViaApify(
   });
 
   return {
-    jobs,
+    jobs: jobs.slice(0, TOTAL_LEADS_PER_RUN),
     rawDatasets,
     warnings,
     skippedDueToMissingToken: false,
