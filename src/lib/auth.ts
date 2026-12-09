@@ -9,6 +9,10 @@ import {
   verifyAccessToken,
 } from "@/lib/jwt";
 import type { PublicUserDTO, UserRole } from "@/types/auth";
+import {
+  computeRemainingCredits,
+  getEffectiveApiCallsToday,
+} from "@/lib/quota";
 
 const BCRYPT_ROUNDS = 12;
 
@@ -42,14 +46,27 @@ export async function verifyPassword(
   return bcrypt.compare(plainPassword, hashedPassword);
 }
 
+export function normalizeRole(role?: string | null): UserRole {
+  if (role === "admin" || role === "super_user") return role;
+  return "user";
+}
+
 export function toPublicUser(user: User): PublicUserDTO {
+  const effectiveUsed = getEffectiveApiCallsToday(
+    user.apiCallsToday,
+    user.apiUsageResetDate
+  );
   return {
     id: user.id,
     email: user.email,
     full_name: user.fullName,
-    role: (user.role === "admin" ? "admin" : "user") as UserRole,
+    role: normalizeRole(user.role),
     is_approved: user.isApproved,
     is_active: user.isActive,
+    daily_api_limit: user.dailyApiLimit,
+    api_calls_today: effectiveUsed,
+    remaining_credits: computeRemainingCredits(user.dailyApiLimit, effectiveUsed),
+    api_usage_reset_date: user.apiUsageResetDate.toISOString(),
     created_at: user.createdAt.toISOString(),
   };
 }
@@ -66,13 +83,20 @@ export async function ensureInitialAdmin(): Promise<void> {
     where: { email: initialAdminEmail },
   });
 
-  if (existing && (existing.role !== "admin" || !existing.isApproved || !existing.isActive)) {
+  if (
+    existing &&
+    (existing.role !== "admin" ||
+      !existing.isApproved ||
+      !existing.isActive ||
+      existing.dailyApiLimit !== -1)
+  ) {
     await prisma.user.update({
       where: { id: existing.id },
       data: {
         role: "admin",
         isApproved: true,
         isActive: true,
+        dailyApiLimit: -1,
       },
     });
     console.log(`[Auth] Promoted INITIAL_ADMIN_EMAIL (${initialAdminEmail}) to approved admin.`);
@@ -117,8 +141,13 @@ export async function assertApprovedUser(req: NextRequest): Promise<User> {
 
 export async function requireAdmin(req: NextRequest): Promise<User> {
   const user = await assertApprovedUser(req);
-  if (user.role !== "admin") {
-    throw new AuthError(403, "Admin access required.");
+  const initialAdmin = getInitialAdminEmail();
+  const isAllowedSingleAdmin =
+    user.role === "admin" &&
+    (!initialAdmin || user.email.toLowerCase() === initialAdmin);
+
+  if (!isAllowedSingleAdmin) {
+    throw new AuthError(403, "Single-Admin access required.");
   }
   return user;
 }

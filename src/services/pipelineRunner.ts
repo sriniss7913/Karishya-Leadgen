@@ -1,6 +1,6 @@
 import { SearchRunStatus } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
-import { recordAppLog } from "@/lib/telemetry";
+import { recordActivityLog, recordAppLog } from "@/lib/telemetry";
 import { extractJobsViaApify } from "@/services/apifyService";
 import { qualifyAndPersistJobs } from "@/services/geminiQualifier";
 import {
@@ -41,6 +41,7 @@ export async function executeSearchRun(
     });
 
     const apifyResult = await extractJobsViaApify({
+      industryDomain: run.industryDomain,
       targetRoles: run.targetRoles,
       locations: run.locations,
       portals: run.portals,
@@ -63,7 +64,7 @@ export async function executeSearchRun(
         jobsFound: apifyResult.jobs.length,
         statusMessage:
           apifyResult.jobs.length > 0
-            ? `Found ${apifyResult.jobs.length} date-matched posting(s) (filtered ${apifyResult.filteredOutByDate} outside timeframe). Qualifying via Gemini...`
+            ? `Found ${apifyResult.jobs.length} date-matched posting(s) (filtered ${apifyResult.filteredOutByDate} outside timeframe). Deduplicating & classifying domain...`
             : "No new postings returned from Apify; finalizing run...",
       },
     });
@@ -71,8 +72,10 @@ export async function executeSearchRun(
     const qualified = await qualifyAndPersistJobs({
       jobs: apifyResult.jobs,
       excludeConsultancies: run.excludeConsultancies,
+      industryDomain: run.industryDomain,
       model,
       searchRunId: run.id,
+      triggeredByUserId: run.triggeredByUserId,
     });
 
     allWarnings.push(...qualified.warnings);
@@ -155,7 +158,7 @@ export async function executeSearchRun(
       }
     }
 
-    const finalMessage = `Completed: ${apifyResult.jobs.length} signals, ${qualified.companiesUpserted} new companies, ${companiesEnriched}/${totalLeads} with direct contacts via Apify Tiers 1-2, ${qualified.consultanciesFiltered} consultancies filtered.`;
+    const finalMessage = `Completed (${run.industryDomain}): ${apifyResult.jobs.length} signals, ${qualified.companiesUpserted} new companies (${qualified.duplicatesSkipped} duplicate jobs skipped), ${companiesEnriched}/${totalLeads} with direct contacts via Apify Tiers 1-2, ${qualified.consultanciesFiltered} consultancies filtered.`;
 
     // Stage 4: Complete (100%)
     await prisma.searchRun.update({
@@ -173,16 +176,29 @@ export async function executeSearchRun(
       },
     });
 
-    await recordAppLog({
-      level: allWarnings.length > 0 ? "WARN" : "INFO",
-      source: "pipeline",
-      message: `SearchRun ${run.id} ${finalMessage}`,
-      metadata: {
-        searchRunId: run.id,
-        portals: run.portals,
-        warningsCount: allWarnings.length,
-      },
-    });
+    await Promise.all([
+      recordAppLog({
+        level: allWarnings.length > 0 ? "WARN" : "INFO",
+        source: "pipeline",
+        message: `SearchRun ${run.id} ${finalMessage}`,
+        metadata: {
+          searchRunId: run.id,
+          industryDomain: run.industryDomain,
+          portals: run.portals,
+          warningsCount: allWarnings.length,
+        },
+      }),
+      recordActivityLog({
+        userId: run.triggeredByUserId ?? null,
+        action: "SCRAPE_RUN_COMPLETED",
+        details: `${finalMessage}`,
+        metadata: {
+          searchRunId: run.id,
+          industryDomain: run.industryDomain,
+          locations: run.locations,
+        },
+      }),
+    ]);
 
     if (run.campaignId) {
       await prisma.searchCampaign.update({

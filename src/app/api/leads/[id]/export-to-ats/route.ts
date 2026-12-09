@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { LeadStatus } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { guardApprovedUser } from "@/lib/auth";
-import { recordApiUsage, recordAppLog } from "@/lib/telemetry";
+import { recordActivityLog, recordApiUsage, recordAppLog } from "@/lib/telemetry";
 
 export const dynamic = "force-dynamic";
 
@@ -125,11 +125,21 @@ export async function POST(req: NextRequest, context: RouteContext) {
       where: { id },
       data: {
         status: LeadStatus.CONVERTED_TO_CLIENT,
+        updatedByUserId: auth.user.id,
       },
       include: {
         jobSignals: { orderBy: { discoveredAt: "desc" } },
         decisionMakers: { orderBy: { createdAt: "asc" } },
+        createdByUser: { select: { id: true, fullName: true, email: true } },
+        updatedByUser: { select: { id: true, fullName: true, email: true } },
       },
+    });
+
+    await recordActivityLog({
+      userId: auth.user.id,
+      companyLeadId: lead.id,
+      action: "ATS_EXPORT",
+      details: `${auth.user.email} pushed ${lead.companyName} to HR ATS Clients.`,
     });
 
     const atsPayload = buildAtsExportPayload(lead);

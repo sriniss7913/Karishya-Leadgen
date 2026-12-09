@@ -17,24 +17,29 @@ import type {
 } from "@/types/leads";
 import { ChipInput } from "@/components/ChipInput";
 import { PortalBadge } from "@/components/PortalBadge";
+import {
+  CANONICAL_INDUSTRY_DOMAINS,
+  DEFAULT_INDUSTRY_DOMAIN,
+} from "@/lib/industryDomains";
 import { PORTAL_OPTIONS, cn, formatRelativeDate } from "@/lib/utils";
 
 interface CampaignsBlacklistManagerProps {
   campaigns: SearchCampaignDTO[];
   blacklistedLeads: CompanyLeadDTO[];
   onRefresh: () => Promise<void>;
+  onQuotaUpdated?: () => Promise<void>;
 }
 
 export function CampaignsBlacklistManager({
   campaigns,
   blacklistedLeads,
   onRefresh,
+  onQuotaUpdated,
 }: CampaignsBlacklistManagerProps) {
   const [name, setName] = useState("");
-  const [targetRoles, setTargetRoles] = useState<string[]>([
-    "React Developer",
-    "Java Backend",
-  ]);
+  const [industryDomain, setIndustryDomain] = useState<string>(
+    DEFAULT_INDUSTRY_DOMAIN
+  );
   const [locations, setLocations] = useState<string[]>([
     "Chennai",
     "Bengaluru",
@@ -65,10 +70,10 @@ export function CampaignsBlacklistManager({
     e.preventDefault();
     setBanner(null);
 
-    if (!name.trim() || targetRoles.length === 0 || locations.length === 0) {
+    if (!name.trim() || !industryDomain || locations.length === 0) {
       setBanner({
         type: "err",
-        text: "Provide a campaign name, at least one role, and one location.",
+        text: "Provide a campaign name, industry domain, and at least one location.",
       });
       return;
     }
@@ -80,7 +85,8 @@ export function CampaignsBlacklistManager({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           name,
-          targetRoles,
+          industryDomain,
+          targetRoles: [],
           locations,
           portals,
           dateFilterType,
@@ -126,7 +132,10 @@ export function CampaignsBlacklistManager({
           data.searchRunId || ""
         ).slice(0, 8)}). Leads will appear in the Inbox automatically.`,
       });
-      await onRefresh();
+      await Promise.all([
+        onRefresh(),
+        onQuotaUpdated ? onQuotaUpdated() : Promise.resolve(),
+      ]);
     } catch (err) {
       setBanner({
         type: "err",
@@ -205,12 +214,22 @@ export function CampaignsBlacklistManager({
             />
           </div>
 
-          <div className="lg:col-span-4">
-            <ChipInput
-              label="Target Roles"
-              values={targetRoles}
-              onChange={setTargetRoles}
-            />
+          <div className="lg:col-span-4 space-y-1.5">
+            <label className="block text-xs font-semibold uppercase tracking-wide text-slate-600">
+              Industry Domain
+            </label>
+            <select
+              value={industryDomain}
+              onChange={(e) => setIndustryDomain(e.target.value)}
+              className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-800 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/15"
+              aria-label="Industry Domain"
+            >
+              {CANONICAL_INDUSTRY_DOMAINS.map((domain) => (
+                <option key={domain} value={domain}>
+                  {domain}
+                </option>
+              ))}
+            </select>
           </div>
 
           <div className="lg:col-span-3">
@@ -318,8 +337,17 @@ export function CampaignsBlacklistManager({
                     </button>
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-600">
-                    <span className="font-medium text-slate-700">Roles:</span>
-                    {c.targetRoles.join(", ")}
+                    <span className="rounded bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold text-indigo-700 border border-indigo-100">
+                      {c.industryDomain}
+                    </span>
+                    {c.targetRoles.length > 0 && (
+                      <>
+                        <span className="text-slate-300">|</span>
+                        <span className="text-slate-500">
+                          {c.targetRoles.join(", ")}
+                        </span>
+                      </>
+                    )}
                     <span className="text-slate-300">|</span>
                     <span className="font-medium text-slate-700">Locations:</span>
                     {c.locations.join(", ")}

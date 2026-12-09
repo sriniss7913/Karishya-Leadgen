@@ -21,6 +21,10 @@ import type {
   SearchRunStatus,
 } from "@/types/leads";
 import {
+  CANONICAL_INDUSTRY_DOMAINS,
+  DEFAULT_INDUSTRY_DOMAIN,
+} from "@/lib/industryDomains";
+import {
   GEMINI_FLASH_MODELS,
   PORTAL_OPTIONS,
   cn,
@@ -32,9 +36,12 @@ interface DiscoveryPanelProps {
   apifyConfigured: boolean;
   apolloConfigured: boolean;
   isAdmin: boolean;
+  remainingCredits: number | null;
+  dailyApiLimit: number;
   selectedModel: GeminiFlashModelId;
   onModelChange: (model: GeminiFlashModelId) => void;
   onDiscoveryCompleted: (dateFilterType?: DateFilterType) => Promise<void>;
+  onQuotaUpdated?: () => Promise<void>;
 }
 
 const DATE_OPTIONS: Array<{ value: DateFilterType; label: string }> = [
@@ -70,19 +77,20 @@ export function DiscoveryPanel({
   apifyConfigured,
   apolloConfigured,
   isAdmin,
+  remainingCredits,
+  dailyApiLimit,
   selectedModel,
   onModelChange,
   onDiscoveryCompleted,
+  onQuotaUpdated,
 }: DiscoveryPanelProps) {
-  const [targetRoles, setTargetRoles] = useState<string[]>([
-    "React Developer",
-    "Java Backend",
-    "Sales Manager",
-  ]);
+  const [industryDomain, setIndustryDomain] = useState<string>(
+    DEFAULT_INDUSTRY_DOMAIN
+  );
   const [locations, setLocations] = useState<string[]>([
     "Chennai",
+    "Coimbatore",
     "Bengaluru",
-    "Remote India",
   ]);
   const [portals, setPortals] = useState<string[]>([
     "LinkedIn",
@@ -193,9 +201,9 @@ export function DiscoveryPanel({
     setErrorMsg(null);
     setIsCachedHit(false);
 
-    if (targetRoles.length === 0 || locations.length === 0 || portals.length === 0) {
+    if (!industryDomain || locations.length === 0 || portals.length === 0) {
       setErrorMsg(
-        "Select at least one Job Role, one Location, and one Job Portal to run discovery."
+        "Select an Industry Domain, at least one Location, and one Job Portal to run discovery."
       );
       return;
     }
@@ -219,7 +227,8 @@ export function DiscoveryPanel({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          targetRoles,
+          industryDomain,
+          targetRoles: [],
           locations,
           portals,
           excludeConsultancies,
@@ -239,8 +248,16 @@ export function DiscoveryPanel({
 
       const data = await res.json();
       if (!res.ok) {
+        if (res.status === 429 || data.code === "DAILY_QUOTA_EXCEEDED") {
+          throw new Error(
+            data.error ||
+              "Daily API credit limit reached (5 credits required per scrape run)."
+          );
+        }
         throw new Error(data.error || "Failed to start discovery run.");
       }
+
+      if (onQuotaUpdated) void onQuotaUpdated();
 
       const run = data.searchRun as SearchRunDTO;
       setActiveRun(run);
@@ -249,7 +266,7 @@ export function DiscoveryPanel({
         setIsCachedHit(true);
         setIsRunning(false);
         appendActivity(
-          "Loaded cached results from matching search run within last 6 hours."
+          "Loaded cached results from matching search run within last 6 hours (0 credits charged)."
         );
         await onDiscoveryCompleted(run.dateFilterType);
         return;
@@ -336,13 +353,32 @@ export function DiscoveryPanel({
             Exclude Consultancies
           </label>
 
+          <div className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs">
+            <span className="text-slate-500">Credits:</span>
+            <span
+              className={cn(
+                "font-mono font-semibold",
+                dailyApiLimit < 0
+                  ? "text-indigo-700"
+                  : (remainingCredits ?? 0) < 5
+                  ? "text-rose-700"
+                  : "text-emerald-700"
+              )}
+            >
+              {dailyApiLimit < 0
+                ? "Unlimited"
+                : `${remainingCredits ?? 0}/${dailyApiLimit}`}
+            </span>
+            <span className="text-[11px] text-slate-400">(5/run)</span>
+          </div>
+
           <button
             type="button"
             onClick={() => void handleRunDiscovery(false)}
-            disabled={isRunning}
+            disabled={isRunning || (dailyApiLimit >= 0 && (remainingCredits ?? 0) < 5)}
             className={cn(
               "inline-flex items-center gap-2 rounded-lg px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition",
-              isRunning
+              isRunning || (dailyApiLimit >= 0 && (remainingCredits ?? 0) < 5)
                 ? "bg-indigo-400 cursor-not-allowed"
                 : "bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800"
             )}
@@ -379,28 +415,34 @@ export function DiscoveryPanel({
 
       {/* Search Chips + Portals */}
       <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-12">
-        <div className="lg:col-span-5">
-          <ChipInput
-            label="Target Job Roles"
-            values={targetRoles}
-            onChange={setTargetRoles}
-            placeholder="e.g. React Developer, Java Backend"
-            suggestions={[
-              "Node.js Developer",
-              "DevOps Engineer",
-              "Data Engineer",
-              "Product Manager",
-            ]}
-          />
+        <div className="lg:col-span-5 space-y-1.5">
+          <label className="block text-xs font-semibold uppercase tracking-wide text-slate-600">
+            Industry Domain
+          </label>
+          <select
+            value={industryDomain}
+            onChange={(e) => setIndustryDomain(e.target.value)}
+            aria-label="Industry Domain"
+            className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2.5 text-sm font-medium text-slate-800 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/15"
+          >
+            {CANONICAL_INDUSTRY_DOMAINS.map((domain) => (
+              <option key={domain} value={domain}>
+                {domain}
+              </option>
+            ))}
+          </select>
+          <p className="text-[11px] text-slate-500">
+            Searches job boards by domain keywords and classifies new companies automatically.
+          </p>
         </div>
 
         <div className="lg:col-span-4">
           <ChipInput
-            label="Target Locations"
+            label="Target Cities / Clusters"
             values={locations}
             onChange={setLocations}
-            placeholder="e.g. Chennai, Bengaluru"
-            suggestions={["Hyderabad", "Pune", "Mumbai", "Delhi NCR"]}
+            placeholder="e.g. Chennai, Coimbatore, Hosur"
+            suggestions={["Coimbatore", "Hosur", "Bengaluru", "Hyderabad", "Pune"]}
           />
         </div>
 

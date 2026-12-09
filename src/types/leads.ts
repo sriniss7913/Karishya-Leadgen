@@ -64,6 +64,12 @@ export interface DecisionMakerDTO {
   createdAt: string;
 }
 
+export interface LeadUserRefDTO {
+  id: string;
+  fullName: string;
+  email: string;
+}
+
 export interface CompanyLeadDTO {
   id: string;
   companyName: string;
@@ -72,6 +78,7 @@ export interface CompanyLeadDTO {
   domain: string | null;
   linkedinUrl: string | null;
   industry: string | null;
+  industryDomain: string;
   companySize: string | null;
   isConsultancy: boolean;
   isBlacklisted: boolean;
@@ -81,6 +88,10 @@ export interface CompanyLeadDTO {
   lastEnrichedAt: string | null;
   apifyDeepScanStatus: ApifyDeepScanStatus;
   apifyDeepScanError: string | null;
+  createdByUserId?: string | null;
+  updatedByUserId?: string | null;
+  createdByUser?: LeadUserRefDTO | null;
+  updatedByUser?: LeadUserRefDTO | null;
   createdAt: string;
   updatedAt: string;
   jobSignals: JobSignalDTO[];
@@ -90,6 +101,7 @@ export interface CompanyLeadDTO {
 export interface SearchCampaignDTO {
   id: string;
   name: string;
+  industryDomain: string;
   targetRoles: string[];
   locations: string[];
   portals: string[];
@@ -102,6 +114,8 @@ export interface SearchCampaignDTO {
 export interface SearchRunDTO {
   id: string;
   campaignId: string | null;
+  triggeredByUserId?: string | null;
+  industryDomain: string;
   targetRoles: string[];
   locations: string[];
   portals: string[];

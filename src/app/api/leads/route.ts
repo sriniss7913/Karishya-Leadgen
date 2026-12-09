@@ -3,6 +3,7 @@ import { DateFilterType, LeadStatus, Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { guardApprovedUser } from "@/lib/auth";
 import { resolveDateWindow } from "@/lib/dateFilter";
+import { CANONICAL_INDUSTRY_DOMAINS } from "@/lib/industryDomains";
 
 export const dynamic = "force-dynamic";
 
@@ -27,12 +28,17 @@ export async function GET(req: NextRequest) {
     const searchParam = sp.get("search");
     const blacklistedParam = sp.get("blacklisted");
     const postedWithinParam = sp.get("postedWithin");
+    const industryDomainParam = sp.get("industryDomain");
 
     const isBlacklisted = blacklistedParam === "true";
 
     const where: Prisma.CompanyLeadWhereInput = {
       isBlacklisted,
     };
+
+    if (industryDomainParam && industryDomainParam !== "ALL") {
+      where.industryDomain = industryDomainParam;
+    }
 
     if (
       statusParam &&
@@ -54,6 +60,7 @@ export async function GET(req: NextRequest) {
       where.OR = [
         { companyName: { contains: q, mode: "insensitive" } },
         { industry: { contains: q, mode: "insensitive" } },
+        { industryDomain: { contains: q, mode: "insensitive" } },
         {
           jobSignals: {
             some: { jobTitle: { contains: q, mode: "insensitive" } },
@@ -105,6 +112,7 @@ export async function GET(req: NextRequest) {
       enrichedContacts,
       convertedClients,
       blacklistedCount,
+      groupedDomains,
     ] = await Promise.all([
       prisma.companyLead.findMany({
         where,
@@ -115,6 +123,12 @@ export async function GET(req: NextRequest) {
           },
           decisionMakers: {
             orderBy: { createdAt: "asc" },
+          },
+          createdByUser: {
+            select: { id: true, fullName: true, email: true },
+          },
+          updatedByUser: {
+            select: { id: true, fullName: true, email: true },
           },
         },
         orderBy: [{ leadScore: "desc" }, { updatedAt: "desc" }],
@@ -142,7 +156,20 @@ export async function GET(req: NextRequest) {
       prisma.companyLead.count({
         where: { isBlacklisted: true },
       }),
+      prisma.companyLead.groupBy({
+        by: ["industryDomain"],
+        where: { isBlacklisted: false },
+        _count: { _all: true },
+      }),
     ]);
+
+    const domainCounts: Record<string, number> = {};
+    for (const d of CANONICAL_INDUSTRY_DOMAINS) {
+      domainCounts[d] = 0;
+    }
+    for (const row of groupedDomains) {
+      domainCounts[row.industryDomain] = row._count._all;
+    }
 
     const leads = dateCutoff
       ? rawLeads.filter((l) => l.jobSignals.length > 0)
@@ -150,6 +177,7 @@ export async function GET(req: NextRequest) {
 
     return NextResponse.json({
       leads,
+      domainCounts,
       kpis: {
         totalActive,
         newToday,

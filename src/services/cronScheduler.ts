@@ -35,6 +35,7 @@ export async function runActiveCampaignsJob(): Promise<void> {
     for (const campaign of activeCampaigns) {
       try {
         const queryHash = computeQueryHash({
+          industryDomain: campaign.industryDomain,
           targetRoles: campaign.targetRoles,
           locations: campaign.locations,
           portals: campaign.portals,
@@ -46,6 +47,7 @@ export async function runActiveCampaignsJob(): Promise<void> {
         const run = await prisma.searchRun.create({
           data: {
             campaignId: campaign.id,
+            industryDomain: campaign.industryDomain,
             targetRoles: campaign.targetRoles,
             locations: campaign.locations,
             portals: campaign.portals,
@@ -56,7 +58,7 @@ export async function runActiveCampaignsJob(): Promise<void> {
             maxChargeUsd: 0.25,
             status: SearchRunStatus.QUEUED,
             progressPercent: 5,
-            statusMessage: `Scheduled run for "${campaign.name}"`,
+            statusMessage: `Scheduled run for "${campaign.name}" (${campaign.industryDomain})`,
           },
         });
 

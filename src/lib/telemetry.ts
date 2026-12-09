@@ -93,3 +93,34 @@ export async function recordApiUsage(
     );
   }
 }
+
+export interface RecordActivityLogParams {
+  userId?: string | null;
+  companyLeadId?: string | null;
+  action: string;
+  details: string;
+  metadata?: Record<string, unknown> | null;
+}
+
+export async function recordActivityLog(
+  params: RecordActivityLogParams
+): Promise<void> {
+  try {
+    await prisma.activityLog.create({
+      data: {
+        userId: params.userId ?? null,
+        companyLeadId: params.companyLeadId ?? null,
+        action: params.action,
+        details: params.details,
+        metadata: params.metadata
+          ? (params.metadata as Prisma.InputJsonValue)
+          : undefined,
+      },
+    });
+  } catch (err) {
+    console.warn(
+      "[Telemetry] Failed to persist ActivityLog:",
+      err instanceof Error ? err.message : err
+    );
+  }
+}

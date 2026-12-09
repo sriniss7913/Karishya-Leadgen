@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { authErrorResponse, requireAdmin } from "@/lib/auth";
 import { getAppSettings, setConfiguredGeminiModel } from "@/lib/settings";
 import { GEMINI_FLASH_MODELS, isSupportedGeminiModel } from "@/lib/utils";
-import { recordAppLog } from "@/lib/telemetry";
+import { recordActivityLog, recordAppLog } from "@/lib/telemetry";
 
 export const dynamic = "force-dynamic";
 
@@ -29,14 +29,14 @@ export async function PATCH(req: NextRequest) {
   try {
     const admin = await requireAdmin(req);
 
-    let body: { geminiModel?: string };
+    let body: { geminiModel?: string; active_ai_model?: string };
     try {
       body = await req.json();
     } catch {
       return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
     }
 
-    const requestedModel = body.geminiModel?.trim();
+    const requestedModel = (body.active_ai_model ?? body.geminiModel)?.trim();
     if (!isSupportedGeminiModel(requestedModel)) {
       return NextResponse.json(
         {
@@ -50,12 +50,20 @@ export async function PATCH(req: NextRequest) {
 
     const settings = await setConfiguredGeminiModel(requestedModel, admin.email);
 
-    await recordAppLog({
-      level: "INFO",
-      source: "admin",
-      message: `Admin ${admin.email} updated AI engine model to ${settings.geminiModel}`,
-      metadata: { adminId: admin.id, geminiModel: settings.geminiModel },
-    });
+    await Promise.all([
+      recordAppLog({
+        level: "INFO",
+        source: "admin",
+        message: `Admin ${admin.email} updated SystemSetting active_ai_model to ${settings.active_ai_model}`,
+        metadata: { adminId: admin.id, active_ai_model: settings.active_ai_model },
+      }),
+      recordActivityLog({
+        userId: admin.id,
+        action: "AI_MODEL_SWITCHED",
+        details: `Admin ${admin.email} switched active_ai_model to ${settings.active_ai_model}.`,
+        metadata: { active_ai_model: settings.active_ai_model },
+      }),
+    ]);
 
     return NextResponse.json({
       ...settings,

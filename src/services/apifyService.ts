@@ -7,6 +7,10 @@ import {
   type DateWindow,
 } from "@/lib/dateFilter";
 import { recordApiUsage, recordAppLog } from "@/lib/telemetry";
+import {
+  getDomainSearchKeywords,
+  resolveCanonicalDomain,
+} from "@/lib/industryDomains";
 
 export interface ApifyJobItem {
   companyName: string;
@@ -26,6 +30,7 @@ export interface ApifyJobItem {
 }
 
 export interface ApifyExtractionParams {
+  industryDomain?: string;
   targetRoles: string[];
   locations: string[];
   portals: string[];
@@ -256,16 +261,26 @@ function buildActorInputForPortal(
   window: DateWindow
 ): { actorId: string; input: Record<string, unknown> } {
   const jobsLimit = params.jobsPerPortal ?? 25;
-  const rolesQuery = params.targetRoles.join(" OR ");
+  const domain = resolveCanonicalDomain(params.industryDomain);
+  const domainKeywords = getDomainSearchKeywords(domain);
+  const searchTerms =
+    params.targetRoles.length > 0 &&
+    !(
+      params.targetRoles.length === 1 &&
+      params.targetRoles[0].toLowerCase() === domain.toLowerCase()
+    )
+      ? params.targetRoles
+      : domainKeywords;
+  const rolesQuery = searchTerms.join(" OR ");
   const primaryLocation = params.locations[0] || "India";
 
   if (portal === "LinkedIn") {
     const fTpr = mapLinkedInFpr(params.dateFilterType, window.daysBack);
-    const urls = params.targetRoles.flatMap((role) =>
+    const urls = searchTerms.flatMap((term) =>
       params.locations.map(
         (loc) =>
           `https://www.linkedin.com/jobs/search/?keywords=${encodeURIComponent(
-            role
+            term
           )}&location=${encodeURIComponent(loc)}&f_TPR=${fTpr}`
       )
     );
@@ -281,10 +296,10 @@ function buildActorInputForPortal(
 
   if (portal === "Indeed") {
     const fromAge = mapIndeedFromAge(params.dateFilterType, window.daysBack);
-    const startUrls = params.targetRoles.flatMap((role) =>
+    const startUrls = searchTerms.flatMap((term) =>
       params.locations.map((loc) => ({
         url: `https://in.indeed.com/jobs?q=${encodeURIComponent(
-          role
+          term
         )}&l=${encodeURIComponent(loc)}&fromage=${fromAge}&sort=date`,
       }))
     );

@@ -7,7 +7,8 @@ import {
 } from "@/services/apolloEnrichment";
 import { hasVerifiedDirectContact } from "@/services/contactEnrichment";
 import { guardApprovedUser } from "@/lib/auth";
-import { recordAppLog } from "@/lib/telemetry";
+import { enforceApiQuota, quotaErrorResponse } from "@/lib/quota";
+import { recordActivityLog, recordAppLog } from "@/lib/telemetry";
 
 export const dynamic = "force-dynamic";
 
@@ -62,6 +63,7 @@ export async function POST(req: NextRequest, context: RouteContext) {
       );
     }
 
+    const quota = await enforceApiQuota(auth.user.id, 1);
     const result = await enrichCompanyViaApollo(id, { force: true });
 
     let phoneRevealResult: {
@@ -88,31 +90,50 @@ export async function POST(req: NextRequest, context: RouteContext) {
       }
     }
 
+    await prisma.companyLead.update({
+      where: { id },
+      data: { updatedByUserId: auth.user.id },
+    });
+
     const lead = await prisma.companyLead.findUnique({
       where: { id },
       include: {
         jobSignals: { orderBy: { discoveredAt: "desc" } },
         decisionMakers: { orderBy: { createdAt: "asc" } },
+        createdByUser: { select: { id: true, fullName: true, email: true } },
+        updatedByUser: { select: { id: true, fullName: true, email: true } },
       },
     });
 
-    await recordAppLog({
-      level: "INFO",
-      source: "apollo",
-      message: `Manual Tier 3 Apollo enrichment triggered by ${auth.user.email} for ${existingLead.companyName} (includePhoneReveal=${includePhoneReveal})`,
-      metadata: {
-        leadId: id,
+    await Promise.all([
+      recordAppLog({
+        level: "INFO",
+        source: "apollo",
+        message: `Manual Tier 3 Apollo enrichment triggered by ${auth.user.email} for ${existingLead.companyName} (includePhoneReveal=${includePhoneReveal})`,
+        metadata: {
+          leadId: id,
+          userId: auth.user.id,
+          decisionMakersAdded: result.decisionMakersAdded,
+        },
+      }),
+      recordActivityLog({
         userId: auth.user.id,
-        decisionMakersAdded: result.decisionMakersAdded,
-      },
-    });
+        companyLeadId: id,
+        action: "CONTACT_ENRICHMENT_APOLLO",
+        details: `${auth.user.email} triggered Apollo lookup for ${existingLead.companyName} (+${result.decisionMakersAdded} contact(s)).`,
+        metadata: { includePhoneReveal },
+      }),
+    ]);
 
     return NextResponse.json({
       ...result,
       phoneRevealResult,
+      quota,
       lead,
     });
   } catch (err) {
+    const qRes = quotaErrorResponse(err);
+    if (qRes) return qRes;
     await recordAppLog({
       level: "ERROR",
       source: "api",

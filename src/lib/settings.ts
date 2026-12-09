@@ -6,9 +6,11 @@ import {
   type GeminiFlashModelId,
 } from "@/lib/utils";
 
+const SYSTEM_SETTING_MODEL_KEY = "active_ai_model";
 const GLOBAL_SETTINGS_ID = "global";
 
 export interface AppSettingsDTO {
+  active_ai_model: GeminiFlashModelId;
   geminiModel: GeminiFlashModelId;
   updatedBy: string | null;
   updatedAt: string | null;
@@ -16,6 +18,13 @@ export interface AppSettingsDTO {
 
 export async function getConfiguredGeminiModel(): Promise<GeminiFlashModelId> {
   try {
+    const sys = await prisma.systemSetting.findUnique({
+      where: { key: SYSTEM_SETTING_MODEL_KEY },
+    });
+    if (sys?.value) {
+      return resolveGeminiModel(sys.value);
+    }
+
     const row = await prisma.appSettings.findUnique({
       where: { id: GLOBAL_SETTINGS_ID },
     });
@@ -26,13 +35,21 @@ export async function getConfiguredGeminiModel(): Promise<GeminiFlashModelId> {
 }
 
 export async function getAppSettings(): Promise<AppSettingsDTO> {
-  const row = await prisma.appSettings.findUnique({
-    where: { id: GLOBAL_SETTINGS_ID },
-  });
+  const [sys, row] = await Promise.all([
+    prisma.systemSetting.findUnique({ where: { key: SYSTEM_SETTING_MODEL_KEY } }),
+    prisma.appSettings.findUnique({ where: { id: GLOBAL_SETTINGS_ID } }),
+  ]);
+
+  const model = resolveGeminiModel(sys?.value ?? row?.geminiModel);
   return {
-    geminiModel: resolveGeminiModel(row?.geminiModel),
-    updatedBy: row?.updatedBy ?? null,
-    updatedAt: row?.updatedAt ? row.updatedAt.toISOString() : null,
+    active_ai_model: model,
+    geminiModel: model,
+    updatedBy: sys?.updatedBy ?? row?.updatedBy ?? null,
+    updatedAt: sys?.updatedAt
+      ? sys.updatedAt.toISOString()
+      : row?.updatedAt
+      ? row.updatedAt.toISOString()
+      : null,
   };
 }
 
@@ -44,22 +61,38 @@ export async function setConfiguredGeminiModel(
     throw new Error(`Unsupported Gemini model: ${model}`);
   }
 
-  const saved = await prisma.appSettings.upsert({
-    where: { id: GLOBAL_SETTINGS_ID },
-    update: {
-      geminiModel: model,
-      updatedBy: adminEmail,
-    },
-    create: {
-      id: GLOBAL_SETTINGS_ID,
-      geminiModel: model,
-      updatedBy: adminEmail,
-    },
-  });
+  const [savedSys] = await Promise.all([
+    prisma.systemSetting.upsert({
+      where: { key: SYSTEM_SETTING_MODEL_KEY },
+      update: {
+        value: model,
+        updatedBy: adminEmail,
+      },
+      create: {
+        key: SYSTEM_SETTING_MODEL_KEY,
+        value: model,
+        updatedBy: adminEmail,
+      },
+    }),
+    prisma.appSettings.upsert({
+      where: { id: GLOBAL_SETTINGS_ID },
+      update: {
+        geminiModel: model,
+        updatedBy: adminEmail,
+      },
+      create: {
+        id: GLOBAL_SETTINGS_ID,
+        geminiModel: model,
+        updatedBy: adminEmail,
+      },
+    }),
+  ]);
 
+  const resolved = resolveGeminiModel(savedSys.value);
   return {
-    geminiModel: resolveGeminiModel(saved.geminiModel),
-    updatedBy: saved.updatedBy,
-    updatedAt: saved.updatedAt.toISOString(),
+    active_ai_model: resolved,
+    geminiModel: resolved,
+    updatedBy: savedSys.updatedBy,
+    updatedAt: savedSys.updatedAt.toISOString(),
   };
 }

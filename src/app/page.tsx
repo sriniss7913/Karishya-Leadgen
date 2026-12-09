@@ -7,19 +7,23 @@ import {
   Briefcase,
   Building2,
   CheckCircle2,
+  ExternalLink,
   Filter,
   Inbox,
+  LayoutGrid,
   Loader2,
   LogOut,
   Mail,
+  MessageCircle,
   Phone,
   Search,
   Settings2,
   Shield,
   Sparkles,
+  Table2,
   UserCheck,
+  Zap,
 } from "lucide-react";
-import { LinkedInIcon } from "@/components/LinkedInIcon";
 import type { PublicUserDTO } from "@/types/auth";
 import type {
   CompanyLeadDTO,
@@ -32,6 +36,11 @@ import { LeadDossierDrawer } from "@/components/LeadDossierDrawer";
 import { CampaignsBlacklistManager } from "@/components/CampaignsBlacklistManager";
 import { PortalBadge } from "@/components/PortalBadge";
 import { LeadScoreBadge, LeadStatusBadge } from "@/components/LeadStatusBadge";
+import {
+  CANONICAL_INDUSTRY_DOMAINS,
+  buildStaticOutreachTemplate,
+} from "@/lib/industryDomains";
+import { formatWhatsAppNumber } from "@/lib/normalize";
 import {
   DEFAULT_GEMINI_MODEL,
   PORTAL_OPTIONS,
@@ -70,7 +79,10 @@ export default function DashboardPage() {
   const [apolloConfigured, setApolloConfigured] = useState(true);
   const [dbError, setDbError] = useState<string | null>(null);
 
-  // Inbox Filters
+  // Inbox Filters & View Mode
+  const [viewMode, setViewMode] = useState<"table" | "domains">("table");
+  const [industryDomainFilter, setIndustryDomainFilter] = useState("ALL");
+  const [domainCounts, setDomainCounts] = useState<Record<string, number>>({});
   const [statusFilter, setStatusFilter] = useState("ALL");
   const [portalFilter, setPortalFilter] = useState("ALL");
   const [locationFilter, setLocationFilter] = useState("");
@@ -83,6 +95,19 @@ export default function DashboardPage() {
     router.replace("/login");
     router.refresh();
   }, [router]);
+
+  const refreshCurrentUser = useCallback(async () => {
+    try {
+      const res = await fetch("/api/auth/me");
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data.user) {
+        setCurrentUser(data.user as PublicUserDTO);
+      }
+    } catch {
+      // Non-fatal quota refresh failure
+    }
+  }, []);
 
   const fetchHealth = useCallback(async () => {
     try {
@@ -108,6 +133,9 @@ export default function DashboardPage() {
     setLoading(true);
     try {
       const params = new URLSearchParams();
+      if (industryDomainFilter !== "ALL") {
+        params.set("industryDomain", industryDomainFilter);
+      }
       if (statusFilter !== "ALL") params.set("status", statusFilter);
       if (portalFilter !== "ALL") params.set("portal", portalFilter);
       if (locationFilter.trim()) params.set("location", locationFilter.trim());
@@ -124,6 +152,7 @@ export default function DashboardPage() {
       if (res.ok) {
         setLeads(data.leads ?? []);
         if (data.kpis) setKpis(data.kpis);
+        if (data.domainCounts) setDomainCounts(data.domainCounts);
         setSelectedLead((prev) =>
           prev
             ? (data.leads as CompanyLeadDTO[]).find((l) => l.id === prev.id) ?? prev
@@ -134,6 +163,7 @@ export default function DashboardPage() {
       setLoading(false);
     }
   }, [
+    industryDomainFilter,
     statusFilter,
     portalFilter,
     locationFilter,
@@ -176,9 +206,14 @@ export default function DashboardPage() {
       if (dateFilterType && dateFilterType !== "CUSTOM_RANGE") {
         setPostedWithinFilter(dateFilterType);
       }
-      await Promise.all([fetchInbox(), fetchCampaignsAndBlacklist(), fetchHealth()]);
+      await Promise.all([
+        fetchInbox(),
+        fetchCampaignsAndBlacklist(),
+        fetchHealth(),
+        refreshCurrentUser(),
+      ]);
     },
-    [fetchInbox, fetchCampaignsAndBlacklist, fetchHealth]
+    [fetchInbox, fetchCampaignsAndBlacklist, fetchHealth, refreshCurrentUser]
   );
 
   useEffect(() => {
@@ -330,6 +365,16 @@ export default function DashboardPage() {
             </nav>
 
             <div className="flex items-center gap-2 border-l border-slate-200 pl-3">
+              <div className="hidden md:flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-600">
+                <Zap className="h-3.5 w-3.5 text-amber-500" />
+                <span>Credits:</span>
+                <span className="font-mono font-bold text-slate-900">
+                  {currentUser.daily_api_limit < 0
+                    ? "Unlimited"
+                    : `${currentUser.remaining_credits ?? 0}/${currentUser.daily_api_limit}`}
+                </span>
+              </div>
+
               <div className="hidden sm:block text-right">
                 <div className="text-xs font-semibold text-slate-800">
                   {currentUser.full_name}
@@ -337,8 +382,10 @@ export default function DashboardPage() {
                 <div className="text-[10px] font-mono uppercase text-slate-500">
                   {currentUser.role === "admin" ? (
                     <span className="text-indigo-600">Admin</span>
+                  ) : currentUser.role === "super_user" ? (
+                    <span className="text-sky-600">Super User</span>
                   ) : (
-                    "Member"
+                    "User"
                   )}
                 </div>
               </div>
@@ -398,22 +445,56 @@ export default function DashboardPage() {
               apifyConfigured={apifyConfigured}
               apolloConfigured={apolloConfigured}
               isAdmin={currentUser.role === "admin"}
+              remainingCredits={currentUser.remaining_credits}
+              dailyApiLimit={currentUser.daily_api_limit}
               selectedModel={selectedModel}
               onModelChange={handleAdminModelChange}
               onDiscoveryCompleted={handleDiscoveryCompleted}
+              onQuotaUpdated={refreshCurrentUser}
             />
 
-            {/* Lead Inbox Table */}
+            {/* Lead Inbox / Industry Domain Explorer */}
             <section className="rounded-xl border border-slate-200 bg-white shadow-sm overflow-hidden">
               {/* Filter Bar */}
               <div className="border-b border-slate-200 bg-slate-50/70 px-5 py-3.5">
                 <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-center gap-2 text-xs font-semibold text-slate-700">
-                    <Filter className="h-4 w-4 text-slate-400" />
-                    Lead Inbox
-                    <span className="font-normal text-slate-500">
-                      ({leads.length} matching companies)
-                    </span>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <div className="flex items-center gap-2 text-xs font-semibold text-slate-700">
+                      <Filter className="h-4 w-4 text-slate-400" />
+                      Shared Master Lead Pool
+                      <span className="font-normal text-slate-500">
+                        ({leads.length} matching companies)
+                      </span>
+                    </div>
+
+                    <div className="inline-flex items-center rounded-lg border border-slate-200 bg-white p-0.5">
+                      <button
+                        type="button"
+                        onClick={() => setViewMode("table")}
+                        className={cn(
+                          "inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-semibold transition",
+                          viewMode === "table"
+                            ? "bg-indigo-600 text-white shadow-sm"
+                            : "text-slate-600 hover:text-slate-900"
+                        )}
+                      >
+                        <Table2 className="h-3.5 w-3.5" />
+                        Excel Table
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setViewMode("domains")}
+                        className={cn(
+                          "inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-semibold transition",
+                          viewMode === "domains"
+                            ? "bg-indigo-600 text-white shadow-sm"
+                            : "text-slate-600 hover:text-slate-900"
+                        )}
+                      >
+                        <LayoutGrid className="h-3.5 w-3.5" />
+                        By Industry Domain
+                      </button>
+                    </div>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
@@ -423,10 +504,27 @@ export default function DashboardPage() {
                         type="text"
                         value={searchFilter}
                         onChange={(e) => setSearchFilter(e.target.value)}
-                        placeholder="Search company, role, HR..."
-                        className="w-48 rounded-lg border border-slate-200 bg-white pl-8 pr-3 py-1.5 text-xs text-slate-800 focus:border-indigo-500 focus:outline-none"
+                        placeholder="Search company, HR, city..."
+                        className="w-44 rounded-lg border border-slate-200 bg-white pl-8 pr-3 py-1.5 text-xs text-slate-800 focus:border-indigo-500 focus:outline-none"
                       />
                     </div>
+
+                    <select
+                      value={industryDomainFilter}
+                      onChange={(e) => {
+                        setIndustryDomainFilter(e.target.value);
+                        if (viewMode === "domains") setViewMode("table");
+                      }}
+                      className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 focus:border-indigo-500 focus:outline-none"
+                      aria-label="Filter by Industry Domain"
+                    >
+                      <option value="ALL">All Industry Domains</option>
+                      {CANONICAL_INDUSTRY_DOMAINS.map((domain) => (
+                        <option key={domain} value={domain}>
+                          {domain}
+                        </option>
+                      ))}
+                    </select>
 
                     <select
                       value={statusFilter}
@@ -461,7 +559,7 @@ export default function DashboardPage() {
                       value={locationFilter}
                       onChange={(e) => setLocationFilter(e.target.value)}
                       placeholder="Location..."
-                      className="w-32 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:border-indigo-500 focus:outline-none"
+                      className="w-28 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:border-indigo-500 focus:outline-none"
                     />
 
                     <select
@@ -493,190 +591,272 @@ export default function DashboardPage() {
                 </div>
               </div>
 
-              {/* Table */}
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-sm">
-                  <thead>
-                    <tr className="border-b border-slate-200 bg-slate-50/40 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                      <th className="px-5 py-3">Company</th>
-                      <th className="px-4 py-3">Open Roles &amp; Portals</th>
-                      <th className="px-4 py-3">Top Decision Maker</th>
-                      <th className="px-4 py-3">Contacts</th>
-                      <th className="px-4 py-3">Score</th>
-                      <th className="px-4 py-3">Status</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {loading ? (
-                      <tr>
-                        <td
-                          colSpan={6}
-                          className="px-5 py-12 text-center text-xs text-slate-500"
-                        >
-                          <Loader2 className="mx-auto mb-2 h-5 w-5 animate-spin text-indigo-600" />
-                          Loading B2B hiring leads...
-                        </td>
-                      </tr>
-                    ) : leads.length === 0 ? (
-                      <tr>
-                        <td
-                          colSpan={6}
-                          className="px-5 py-12 text-center text-xs text-slate-500"
-                        >
-                          No hiring companies match your current filters. Try
-                          clearing filters or running a new live discovery scan.
-                        </td>
-                      </tr>
-                    ) : (
-                      leads.map((lead) => {
-                        const uniquePortals = Array.from(
-                          new Set(lead.jobSignals.map((j) => j.portalSource))
-                        );
-                        const topDm = lead.decisionMakers[0];
-                        const hasEmail = lead.decisionMakers.some((d) =>
-                          Boolean(d.email)
-                        );
-                        const hasPhone = lead.decisionMakers.some((d) =>
-                          Boolean(d.phoneOrWhatsapp)
-                        );
-                        const hasLinkedin = lead.decisionMakers.some((d) =>
-                          Boolean(d.linkedinProfileUrl)
-                        );
-                        const needsApollo =
-                          lead.apifyDeepScanStatus === "FAILED_OR_EMPTY" &&
-                          !hasEmail &&
-                          !hasPhone;
-                        const isSelected = selectedLead?.id === lead.id;
+              {viewMode === "domains" ? (
+                <div className="p-5">
+                  <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs text-slate-600">
+                      Click any Industry Domain card to open the Excel-style Master Lead Table filtered to that sector.
+                    </p>
+                    {industryDomainFilter !== "ALL" && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIndustryDomainFilter("ALL");
+                          setViewMode("table");
+                        }}
+                        className="text-xs font-semibold text-indigo-600 hover:underline"
+                      >
+                        View All Domains ({kpis.totalActive} leads)
+                      </button>
+                    )}
+                  </div>
 
-                        return (
-                          <tr
-                            key={lead.id}
-                            onClick={() => setSelectedLead(lead)}
-                            className={cn(
-                              "cursor-pointer transition hover:bg-indigo-50/40",
-                              isSelected && "bg-indigo-50/70"
-                            )}
+                  <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-5">
+                    {CANONICAL_INDUSTRY_DOMAINS.map((domain) => {
+                      const count = domainCounts[domain] ?? 0;
+                      const isSelectedDomain = industryDomainFilter === domain;
+                      return (
+                        <button
+                          key={domain}
+                          type="button"
+                          onClick={() => {
+                            setIndustryDomainFilter(domain);
+                            setViewMode("table");
+                          }}
+                          className={cn(
+                            "flex flex-col justify-between rounded-xl border p-4 text-left transition hover:border-indigo-400 hover:shadow-sm",
+                            isSelectedDomain
+                              ? "border-indigo-500 bg-indigo-50/50 ring-2 ring-indigo-500/15"
+                              : "border-slate-200 bg-white"
+                          )}
+                        >
+                          <div>
+                            <div className="flex items-center justify-between gap-2">
+                              <Building2 className="h-4 w-4 text-indigo-600 shrink-0" />
+                              <ExternalLink className="h-3.5 w-3.5 text-slate-300" />
+                            </div>
+                            <h3 className="mt-2.5 text-sm font-semibold text-slate-900 leading-snug">
+                              {domain}
+                            </h3>
+                          </div>
+                          <div className="mt-4 pt-2 border-t border-slate-100 text-[11px] font-medium text-slate-500">
+                            <span className="font-mono font-semibold text-indigo-700">
+                              {count}
+                            </span>{" "}
+                            {count === 1 ? "lead" : "leads"}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : (
+                /* Fixed-Column Excel-Style Table */
+                <div className="overflow-x-auto">
+                  <table className="w-full table-fixed border-collapse text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-slate-200 bg-slate-100/80 text-[11px] font-semibold uppercase tracking-wider text-slate-600">
+                        <th className="w-[22%] border-r border-slate-200 px-3.5 py-2.5">
+                          Company
+                        </th>
+                        <th className="w-[24%] border-r border-slate-200 px-3.5 py-2.5">
+                          Contact &amp; +91 WhatsApp
+                        </th>
+                        <th className="w-[17%] border-r border-slate-200 px-3.5 py-2.5">
+                          Industry Domain
+                        </th>
+                        <th className="w-[14%] border-r border-slate-200 px-3.5 py-2.5">
+                          Location
+                        </th>
+                        <th className="w-[12%] border-r border-slate-200 px-3.5 py-2.5">
+                          Status
+                        </th>
+                        <th className="w-[11%] px-3.5 py-2.5 text-right">
+                          Quick Actions
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200 bg-white">
+                      {loading ? (
+                        <tr>
+                          <td
+                            colSpan={6}
+                            className="px-5 py-12 text-center text-xs text-slate-500"
                           >
-                            <td className="px-5 py-3.5">
-                              <div className="font-semibold text-slate-900">
-                                {lead.companyName}
-                              </div>
-                              <div className="text-xs text-slate-500 mt-0.5">
-                                {lead.industry || "Direct Employer"}
-                                {lead.companySize ? ` • ${lead.companySize}` : ""}
-                              </div>
-                            </td>
+                            <Loader2 className="mx-auto mb-2 h-5 w-5 animate-spin text-indigo-600" />
+                            Loading B2B hiring leads...
+                          </td>
+                        </tr>
+                      ) : leads.length === 0 ? (
+                        <tr>
+                          <td
+                            colSpan={6}
+                            className="px-5 py-12 text-center text-xs text-slate-500"
+                          >
+                            No hiring companies match your current filters. Try
+                            clearing filters or running a new live discovery scan.
+                          </td>
+                        </tr>
+                      ) : (
+                        leads.map((lead) => {
+                          const uniquePortals = Array.from(
+                            new Set(lead.jobSignals.map((j) => j.portalSource))
+                          );
+                          const topDm = lead.decisionMakers[0];
+                          const whatsappDigits = topDm?.phoneOrWhatsapp
+                            ? formatWhatsAppNumber(topDm.phoneOrWhatsapp)
+                            : "";
+                          const staticPitch =
+                            lead.outreachPitch?.trim() ||
+                            buildStaticOutreachTemplate({
+                              companyName: lead.companyName,
+                              industryDomain: lead.industryDomain,
+                              jobTitle: lead.jobSignals[0]?.jobTitle,
+                              contactName: topDm?.fullName,
+                            });
+                          const waHref = whatsappDigits
+                            ? `https://wa.me/${whatsappDigits}?text=${encodeURIComponent(
+                                staticPitch
+                              )}`
+                            : `https://wa.me/?text=${encodeURIComponent(
+                                staticPitch
+                              )}`;
+                          const primaryLocation =
+                            lead.jobSignals[0]?.location || "India";
+                          const isSelected = selectedLead?.id === lead.id;
 
-                            <td className="px-4 py-3.5">
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                <span className="font-mono text-xs font-semibold text-slate-800">
-                                  {lead.jobSignals.length}{" "}
-                                  {lead.jobSignals.length === 1 ? "role" : "roles"}
-                                </span>
-                                {uniquePortals.map((portal) => (
-                                  <PortalBadge
-                                    key={portal}
-                                    portal={portal}
-                                    size="xs"
-                                  />
-                                ))}
-                              </div>
-                              {lead.jobSignals[0] && (
-                                <div className="text-xs text-slate-500 truncate max-w-[240px] mt-0.5">
-                                  {lead.jobSignals[0].jobTitle} (
-                                  {lead.jobSignals[0].location})
-                                </div>
+                          return (
+                            <tr
+                              key={lead.id}
+                              onClick={() => setSelectedLead(lead)}
+                              className={cn(
+                                "cursor-pointer transition hover:bg-indigo-50/40",
+                                isSelected && "bg-indigo-50/70"
                               )}
-                            </td>
-
-                            <td className="px-4 py-3.5">
-                              {topDm ? (
-                                <div>
-                                  <div className="font-medium text-slate-800 text-xs">
-                                    {topDm.fullName}
-                                  </div>
-                                  <div className="text-[11px] text-slate-500 truncate max-w-[190px]">
-                                    {topDm.designation}
-                                  </div>
+                            >
+                              <td className="border-r border-slate-100 px-3.5 py-2.5 align-top">
+                                <div className="truncate font-semibold text-slate-900">
+                                  {lead.companyName}
                                 </div>
-                              ) : needsApollo ? (
-                                <span className="text-xs font-medium text-amber-700">
-                                  No Direct Contact
-                                </span>
-                              ) : (
-                                <span className="text-xs text-slate-400 italic">
-                                  Pending enrichment
-                                </span>
-                              )}
-                            </td>
+                                <div className="mt-1 flex flex-wrap items-center gap-1 text-[11px] text-slate-500">
+                                  <span className="font-mono font-semibold text-slate-700">
+                                    {lead.jobSignals.length}{" "}
+                                    {lead.jobSignals.length === 1 ? "role" : "roles"}
+                                  </span>
+                                  {uniquePortals.slice(0, 2).map((portal) => (
+                                    <PortalBadge
+                                      key={portal}
+                                      portal={portal}
+                                      size="xs"
+                                    />
+                                  ))}
+                                </div>
+                              </td>
 
-                            <td className="px-4 py-3.5">
-                              <div className="flex items-center gap-2">
-                                <span
-                                  title={
-                                    hasEmail ? "Email available" : "No email"
-                                  }
-                                  className={cn(
-                                    "rounded p-1",
-                                    hasEmail
-                                      ? "bg-emerald-50 text-emerald-700"
-                                      : "bg-slate-100 text-slate-300"
-                                  )}
-                                >
-                                  <Mail className="h-3.5 w-3.5" />
-                                </span>
-                                <span
-                                  title={
-                                    hasPhone
-                                      ? "Phone/WhatsApp available"
-                                      : "No phone"
-                                  }
-                                  className={cn(
-                                    "rounded p-1",
-                                    hasPhone
-                                      ? "bg-emerald-50 text-emerald-700"
-                                      : "bg-slate-100 text-slate-300"
-                                  )}
-                                >
-                                  <Phone className="h-3.5 w-3.5" />
-                                </span>
-                                <span
-                                  title={
-                                    hasLinkedin
-                                      ? "LinkedIn profile available"
-                                      : "No LinkedIn URL"
-                                  }
-                                  className={cn(
-                                    "rounded p-1",
-                                    hasLinkedin
-                                      ? "bg-blue-50 text-blue-700"
-                                      : "bg-slate-100 text-slate-300"
-                                  )}
-                                >
-                                  <LinkedInIcon className="h-3.5 w-3.5" />
-                                </span>
-                                {needsApollo && (
-                                  <span className="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-800 whitespace-nowrap">
-                                    Needs Apollo
+                              <td className="border-r border-slate-100 px-3.5 py-2.5 align-top">
+                                {topDm ? (
+                                  <div className="space-y-0.5">
+                                    <div className="truncate font-medium text-slate-800">
+                                      {topDm.fullName}{" "}
+                                      <span className="text-[11px] font-normal text-slate-500">
+                                        • {topDm.designation}
+                                      </span>
+                                    </div>
+                                    <div className="flex flex-wrap items-center gap-2 font-mono text-[11px]">
+                                      {topDm.phoneOrWhatsapp ? (
+                                        <span className="inline-flex items-center gap-1 text-emerald-700 font-semibold">
+                                          <Phone className="h-3 w-3" />
+                                          {topDm.phoneOrWhatsapp}
+                                        </span>
+                                      ) : topDm.email ? (
+                                        <span className="inline-flex items-center gap-1 text-slate-700 truncate max-w-[180px]">
+                                          <Mail className="h-3 w-3" />
+                                          {topDm.email}
+                                        </span>
+                                      ) : (
+                                        <span className="text-amber-700">
+                                          No direct phone/email
+                                        </span>
+                                      )}
+                                    </div>
+                                  </div>
+                                ) : (
+                                  <span className="text-[11px] text-amber-700 font-medium">
+                                    Use Find Contact in drawer
                                   </span>
                                 )}
-                              </div>
-                            </td>
+                              </td>
 
-                            <td className="px-4 py-3.5">
-                              <LeadScoreBadge score={lead.leadScore} />
-                            </td>
+                              <td className="border-r border-slate-100 px-3.5 py-2.5 align-top">
+                                <span className="inline-block max-w-full truncate rounded-md border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[11px] font-medium text-indigo-700">
+                                  {lead.industryDomain}
+                                </span>
+                                {lead.jobSignals[0] && (
+                                  <div className="mt-1 truncate text-[11px] text-slate-500">
+                                    {lead.jobSignals[0].jobTitle}
+                                  </div>
+                                )}
+                              </td>
 
-                            <td className="px-4 py-3.5">
-                              <LeadStatusBadge status={lead.status} />
-                            </td>
-                          </tr>
-                        );
-                      })
-                    )}
-                  </tbody>
-                </table>
-              </div>
+                              <td className="border-r border-slate-100 px-3.5 py-2.5 align-top">
+                                <div className="truncate font-medium text-slate-700">
+                                  {primaryLocation}
+                                </div>
+                                {lead.updatedByUser && (
+                                  <div className="mt-0.5 truncate text-[10px] text-slate-400">
+                                    By {lead.updatedByUser.fullName}
+                                  </div>
+                                )}
+                              </td>
+
+                              <td className="border-r border-slate-100 px-3.5 py-2.5 align-top">
+                                <div className="flex flex-col items-start gap-1">
+                                  <LeadStatusBadge status={lead.status} />
+                                  <LeadScoreBadge score={lead.leadScore} />
+                                </div>
+                              </td>
+
+                              <td
+                                className="px-3.5 py-2.5 align-top text-right"
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                <div className="inline-flex items-center justify-end gap-1.5">
+                                  <a
+                                    href={waHref}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    title={
+                                      whatsappDigits
+                                        ? `WhatsApp +${whatsappDigits}`
+                                        : "Open WhatsApp Web with static pitch"
+                                    }
+                                    className={cn(
+                                      "inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold transition",
+                                      whatsappDigits
+                                        ? "bg-emerald-600 text-white hover:bg-emerald-700"
+                                        : "border border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
+                                    )}
+                                  >
+                                    <MessageCircle className="h-3 w-3" />
+                                    WA
+                                  </a>
+                                  <button
+                                    type="button"
+                                    onClick={() => setSelectedLead(lead)}
+                                    className="rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                                  >
+                                    Open
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </section>
           </>
         ) : (
@@ -684,6 +864,7 @@ export default function DashboardPage() {
             campaigns={campaigns}
             blacklistedLeads={blacklistedLeads}
             onRefresh={refreshAll}
+            onQuotaUpdated={refreshCurrentUser}
           />
         )}
       </main>
@@ -692,9 +873,12 @@ export default function DashboardPage() {
       <LeadDossierDrawer
         lead={selectedLead}
         selectedModel={selectedModel}
+        remainingCredits={currentUser.remaining_credits}
+        dailyApiLimit={currentUser.daily_api_limit}
         onClose={() => setSelectedLead(null)}
         onLeadUpdated={handleLeadUpdated}
         onLeadBlacklisted={handleLeadBlacklisted}
+        onQuotaUpdated={refreshCurrentUser}
       />
     </div>
   );

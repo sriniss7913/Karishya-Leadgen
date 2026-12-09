@@ -5,12 +5,15 @@ import { computeQueryHash } from "@/lib/dateFilter";
 import { enqueueSearchRun } from "@/lib/queue";
 import { guardApprovedUser } from "@/lib/auth";
 import { getConfiguredGeminiModel } from "@/lib/settings";
-import { recordAppLog } from "@/lib/telemetry";
+import { recordActivityLog, recordAppLog } from "@/lib/telemetry";
 import { isSupportedGeminiModel } from "@/lib/utils";
+import { resolveCanonicalDomain } from "@/lib/industryDomains";
+import { enforceApiQuota, quotaErrorResponse } from "@/lib/quota";
 
 export const dynamic = "force-dynamic";
 
 interface RunDiscoveryBody {
+  industryDomain?: string;
   targetRoles?: string[];
   locations?: string[];
   portals?: string[];
@@ -41,9 +44,12 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const targetRoles = Array.isArray(body.targetRoles)
+  const industryDomain = resolveCanonicalDomain(body.industryDomain || "IT & Software");
+  const rawRoles = Array.isArray(body.targetRoles)
     ? body.targetRoles.map((r) => String(r).trim()).filter(Boolean)
     : [];
+  const targetRoles = rawRoles.length > 0 ? rawRoles : [industryDomain];
+
   const locations = Array.isArray(body.locations)
     ? body.locations.map((l) => String(l).trim()).filter(Boolean)
     : [];
@@ -72,11 +78,10 @@ export async function POST(req: NextRequest) {
       ? 0.5
       : 0.25;
 
-  if (targetRoles.length === 0 || locations.length === 0 || portals.length === 0) {
+  if (locations.length === 0 || portals.length === 0) {
     return NextResponse.json(
       {
-        error:
-          "Please provide at least one target role, one location, and one job portal.",
+        error: "Please provide at least one City / Cluster location and one job portal.",
       },
       { status: 400 }
     );
@@ -93,6 +98,7 @@ export async function POST(req: NextRequest) {
   }
 
   const queryHash = computeQueryHash({
+    industryDomain,
     targetRoles,
     locations,
     portals,
@@ -104,7 +110,7 @@ export async function POST(req: NextRequest) {
   });
 
   try {
-    // 6-hour duplicate search cache check
+    // 6-hour duplicate search cache check (0 credits consumed)
     if (!body.forceRefresh) {
       const sixHoursAgo = new Date(Date.now() - SIX_HOURS_MS);
       const cachedRun = await prisma.searchRun.findFirst({
@@ -125,6 +131,22 @@ export async function POST(req: NextRequest) {
       }
     }
 
+    const configuredModel = await getConfiguredGeminiModel();
+    if (
+      body.model !== undefined &&
+      body.model !== null &&
+      body.model !== configuredModel &&
+      auth.user.role !== "admin"
+    ) {
+      return NextResponse.json(
+        { error: "Only administrators can select or override the AI model." },
+        { status: 403 }
+      );
+    }
+
+    // Enforce Apify domain scrape cost = 5 credits
+    const quota = await enforceApiQuota(auth.user.id, 5);
+
     const customStartDate = body.customStartDate
       ? new Date(body.customStartDate)
       : null;
@@ -133,6 +155,8 @@ export async function POST(req: NextRequest) {
     const searchRun = await prisma.searchRun.create({
       data: {
         campaignId: body.campaignId ?? null,
+        triggeredByUserId: auth.user.id,
+        industryDomain,
         targetRoles,
         locations,
         portals,
@@ -151,22 +175,9 @@ export async function POST(req: NextRequest) {
         maxChargeUsd,
         status: SearchRunStatus.QUEUED,
         progressPercent: 5,
-        statusMessage: "Queued for multi-portal extraction...",
+        statusMessage: `Queued ${industryDomain} extraction (${locations.join(", ")})...`,
       },
     });
-
-    const configuredModel = await getConfiguredGeminiModel();
-    if (
-      body.model !== undefined &&
-      body.model !== null &&
-      body.model !== configuredModel &&
-      auth.user.role !== "admin"
-    ) {
-      return NextResponse.json(
-        { error: "Only administrators can select or override the AI model." },
-        { status: 403 }
-      );
-    }
 
     const activeModel =
       auth.user.role === "admin" && isSupportedGeminiModel(body.model)
@@ -175,27 +186,46 @@ export async function POST(req: NextRequest) {
 
     const queueInfo = await enqueueSearchRun(searchRun.id, activeModel);
 
-    await recordAppLog({
-      level: "INFO",
-      source: "pipeline",
-      message: `Discovery run ${searchRun.id} queued by ${auth.user.email} (${portals.join(", ")})`,
-      metadata: {
-        searchRunId: searchRun.id,
+    await Promise.all([
+      recordAppLog({
+        level: "INFO",
+        source: "pipeline",
+        message: `Discovery run ${searchRun.id} (${industryDomain}) queued by ${auth.user.email} (${portals.join(", ")})`,
+        metadata: {
+          searchRunId: searchRun.id,
+          userId: auth.user.id,
+          industryDomain,
+          queuedVia: queueInfo.queuedVia,
+        },
+      }),
+      recordActivityLog({
         userId: auth.user.id,
-        queuedVia: queueInfo.queuedVia,
-      },
-    });
+        action: "SCRAPE_RUN_STARTED",
+        details: `${auth.user.email} started ${industryDomain} domain scrape (${locations.join(", ")}) across ${portals.join(", ")}.`,
+        metadata: {
+          searchRunId: searchRun.id,
+          industryDomain,
+          locations,
+          portals,
+          creditCost: 5,
+        },
+      }),
+    ]);
 
     return NextResponse.json(
       {
         searchRunId: searchRun.id,
         cached: false,
         queuedVia: queueInfo.queuedVia,
+        quota,
         searchRun,
       },
       { status: 202 }
     );
   } catch (err) {
+    const qRes = quotaErrorResponse(err);
+    if (qRes) return qRes;
+
     await recordAppLog({
       level: "ERROR",
       source: "api",

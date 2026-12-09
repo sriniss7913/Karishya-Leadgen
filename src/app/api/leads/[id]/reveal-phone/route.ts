@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { triggerPhoneRevealForDecisionMaker } from "@/services/apolloEnrichment";
 import { guardApprovedUser } from "@/lib/auth";
-import { recordAppLog } from "@/lib/telemetry";
+import { enforceApiQuota, quotaErrorResponse } from "@/lib/quota";
+import { recordActivityLog, recordAppLog } from "@/lib/telemetry";
 
 export const dynamic = "force-dynamic";
 
@@ -36,21 +37,39 @@ export async function POST(req: NextRequest, context: RouteContext) {
     "http://localhost:3000";
 
   try {
+    const quota = await enforceApiQuota(auth.user.id, 1);
     const result = await triggerPhoneRevealForDecisionMaker(
       body.decisionMakerId,
       baseAppUrl
     );
+
+    await prisma.companyLead.update({
+      where: { id },
+      data: { updatedByUserId: auth.user.id },
+    });
 
     const lead = await prisma.companyLead.findUnique({
       where: { id },
       include: {
         jobSignals: { orderBy: { discoveredAt: "desc" } },
         decisionMakers: { orderBy: { createdAt: "asc" } },
+        createdByUser: { select: { id: true, fullName: true, email: true } },
+        updatedByUser: { select: { id: true, fullName: true, email: true } },
       },
     });
 
-    return NextResponse.json({ ...result, lead });
+    await recordActivityLog({
+      userId: auth.user.id,
+      companyLeadId: id,
+      action: "PHONE_REVEAL_REQUESTED",
+      details: `${auth.user.email} requested Apollo phone reveal (${result.status}).`,
+      metadata: { decisionMakerId: body.decisionMakerId, status: result.status },
+    });
+
+    return NextResponse.json({ ...result, quota, lead });
   } catch (err) {
+    const qRes = quotaErrorResponse(err);
+    if (qRes) return qRes;
     await recordAppLog({
       level: "ERROR",
       source: "api",

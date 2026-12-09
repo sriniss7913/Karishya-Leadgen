@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { DateFilterType } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { guardApprovedUser } from "@/lib/auth";
+import { resolveCanonicalDomain } from "@/lib/industryDomains";
 
 export const dynamic = "force-dynamic";
 
@@ -29,6 +30,7 @@ export async function POST(req: NextRequest) {
 
   let body: {
     name?: string;
+    industryDomain?: string;
     targetRoles?: string[];
     locations?: string[];
     portals?: string[];
@@ -42,9 +44,11 @@ export async function POST(req: NextRequest) {
   }
 
   const name = body.name?.trim();
-  const targetRoles = Array.isArray(body.targetRoles)
+  const industryDomain = resolveCanonicalDomain(body.industryDomain || "IT & Software");
+  const rawRoles = Array.isArray(body.targetRoles)
     ? body.targetRoles.map((r) => String(r).trim()).filter(Boolean)
     : [];
+  const targetRoles = rawRoles.length > 0 ? rawRoles : [industryDomain];
   const locations = Array.isArray(body.locations)
     ? body.locations.map((l) => String(l).trim()).filter(Boolean)
     : [];
@@ -58,9 +62,9 @@ export async function POST(req: NextRequest) {
       ? body.dateFilterType
       : DateFilterType.PAST_7D;
 
-  if (!name || targetRoles.length === 0 || locations.length === 0) {
+  if (!name || locations.length === 0) {
     return NextResponse.json(
-      { error: "Campaign name, target roles, and locations are required." },
+      { error: "Campaign name and at least one location are required." },
       { status: 400 }
     );
   }
@@ -69,6 +73,7 @@ export async function POST(req: NextRequest) {
     const campaign = await prisma.searchCampaign.create({
       data: {
         name,
+        industryDomain,
         targetRoles,
         locations,
         portals,

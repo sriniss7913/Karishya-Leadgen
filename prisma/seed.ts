@@ -22,6 +22,7 @@ async function main() {
       domain: "finstackpayments.in",
       linkedinUrl: "https://www.linkedin.com/company/finstack-payments",
       industry: "FinTech / B2B Payments SaaS",
+      industryDomain: "BFSI & FinTech",
       companySize: "120-250 employees",
       isConsultancy: false,
       isBlacklisted: false,
@@ -73,6 +74,7 @@ async function main() {
       domain: "kovaicloudops.io",
       linkedinUrl: "https://www.linkedin.com/company/kovai-cloudops",
       industry: "Enterprise Cloud & DevOps Automation",
+      industryDomain: "IT & Software",
       companySize: "50-120 employees",
       isConsultancy: false,
       isBlacklisted: false,
@@ -120,6 +122,7 @@ async function main() {
       domain: "medibridgehealth.com",
       linkedinUrl: "https://www.linkedin.com/company/medibridge-healthtech",
       industry: "Digital Healthcare & Diagnostics",
+      industryDomain: "Healthcare & Pharma",
       companySize: "200-500 employees",
       isConsultancy: false,
       isBlacklisted: false,
@@ -173,6 +176,7 @@ async function main() {
         domain: lead.domain,
         linkedinUrl: lead.linkedinUrl,
         industry: lead.industry,
+        industryDomain: lead.industryDomain,
         companySize: lead.companySize,
         isConsultancy: lead.isConsultancy,
         isBlacklisted: lead.isBlacklisted,
@@ -197,16 +201,18 @@ async function main() {
     await prisma.searchCampaign.createMany({
       data: [
         {
-          name: "South India Full-Stack & Java Hiring",
-          targetRoles: ["React Developer", "Java Backend", "Sales Manager"],
+          name: "South India IT & Software Hiring",
+          industryDomain: "IT & Software",
+          targetRoles: ["IT & Software"],
           locations: ["Chennai", "Bengaluru", "Remote India"],
           portals: ["LinkedIn", "Naukri", "Shine", "Indeed"],
           isActive: true,
         },
         {
-          name: "SaaS & FinTech DevOps / SRE",
-          targetRoles: ["DevOps Engineer", "Site Reliability Engineer", "Node.js Developer"],
-          locations: ["Bengaluru", "Hyderabad", "Pune"],
+          name: "Tamil Nadu Manufacturing & Auto Cluster",
+          industryDomain: "Manufacturing & Automotive",
+          targetRoles: ["Manufacturing & Automotive"],
+          locations: ["Chennai", "Coimbatore", "Hosur"],
           portals: ["LinkedIn", "Naukri"],
           isActive: false,
         },
@@ -214,6 +220,16 @@ async function main() {
     });
     console.log("Seeded default search campaigns.");
   }
+
+  await prisma.systemSetting.upsert({
+    where: { key: "active_ai_model" },
+    update: {},
+    create: {
+      key: "active_ai_model",
+      value: "gemini-3.5-flash",
+      updatedBy: "system",
+    },
+  });
 
   console.log("Seed completed successfully.");
 }

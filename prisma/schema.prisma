@@ -50,6 +50,7 @@ enum ApifyDeepScanStatus {
 model SearchCampaign {
   id             String         @id @default(uuid()) @db.Uuid
   name           String
+  industryDomain String         @default("IT & Software") @map("industry_domain")
   targetRoles    String[]
   locations      String[]
   portals        String[]
@@ -66,6 +67,9 @@ model SearchRun {
   id                    String          @id @default(uuid()) @db.Uuid
   campaignId            String?         @db.Uuid
   campaign              SearchCampaign? @relation(fields: [campaignId], references: [id], onDelete: SetNull)
+  triggeredByUserId     String?         @map("triggered_by_user_id") @db.Uuid
+  triggeredByUser       User?           @relation(fields: [triggeredByUserId], references: [id], onDelete: SetNull)
+  industryDomain        String          @default("IT & Software") @map("industry_domain")
   targetRoles           String[]
   locations             String[]
   portals               String[]
@@ -95,29 +99,36 @@ model SearchRun {
 }
 
 model CompanyLead {
-  id             String          @id @default(uuid()) @db.Uuid
-  companyName    String
-  normalizedName String          @unique
-  website        String?
-  domain         String?
-  linkedinUrl    String?
-  industry       String?
-  companySize    String?
-  isConsultancy  Boolean         @default(false)
-  isBlacklisted  Boolean         @default(false)
-  leadScore      Int             @default(30)
-  status         LeadStatus      @default(NEW)
-  outreachPitch  String          @default("") @db.Text
+  id                  String              @id @default(uuid()) @db.Uuid
+  companyName         String
+  normalizedName      String              @unique
+  website             String?
+  domain              String?
+  linkedinUrl         String?
+  industry            String?
+  industryDomain      String              @default("Other") @map("industry_domain")
+  companySize         String?
+  isConsultancy       Boolean             @default(false)
+  isBlacklisted       Boolean             @default(false)
+  leadScore           Int                 @default(30)
+  status              LeadStatus          @default(NEW)
+  outreachPitch       String              @default("") @db.Text
   lastEnrichedAt      DateTime?
   apifyDeepScanStatus ApifyDeepScanStatus @default(PENDING) @map("apify_deep_scan_status")
   apifyDeepScanError  String?             @map("apify_deep_scan_error") @db.Text
-  createdAt      DateTime        @default(now())
-  updatedAt      DateTime        @updatedAt
-  jobSignals     JobSignal[]
-  decisionMakers DecisionMaker[]
+  createdByUserId     String?             @map("created_by_user_id") @db.Uuid
+  createdByUser       User?               @relation("LeadCreatedBy", fields: [createdByUserId], references: [id], onDelete: SetNull)
+  updatedByUserId     String?             @map("updated_by_user_id") @db.Uuid
+  updatedByUser       User?               @relation("LeadUpdatedBy", fields: [updatedByUserId], references: [id], onDelete: SetNull)
+  createdAt           DateTime            @default(now())
+  updatedAt           DateTime            @updatedAt
+  jobSignals          JobSignal[]
+  decisionMakers      DecisionMaker[]
+  activityLogs        ActivityLog[]
 
   @@index([status, isBlacklisted])
   @@index([leadScore])
+  @@index([industryDomain])
 }
 
 model JobSignal {
@@ -161,17 +172,47 @@ model DecisionMaker {
 }
 
 model User {
-  id             String   @id @default(uuid()) @db.Uuid
-  email          String   @unique
-  fullName       String   @map("full_name")
-  hashedPassword String   @map("hashed_password")
-  role           String   @default("user")
-  isApproved     Boolean  @default(false) @map("is_approved")
-  isActive       Boolean  @default(true) @map("is_active")
-  createdAt      DateTime @default(now()) @map("created_at")
+  id                String        @id @default(uuid()) @db.Uuid
+  email             String        @unique
+  fullName          String        @map("full_name")
+  hashedPassword    String        @map("hashed_password")
+  role              String        @default("user")
+  isApproved        Boolean       @default(false) @map("is_approved")
+  isActive          Boolean       @default(true) @map("is_active")
+  dailyApiLimit     Int           @default(40) @map("daily_api_limit")
+  apiCallsToday     Int           @default(0) @map("api_calls_today")
+  apiUsageResetDate DateTime      @default(now()) @map("api_usage_reset_date")
+  createdAt         DateTime      @default(now()) @map("created_at")
+  createdLeads      CompanyLead[] @relation("LeadCreatedBy")
+  updatedLeads      CompanyLead[] @relation("LeadUpdatedBy")
+  activityLogs      ActivityLog[]
+  searchRuns        SearchRun[]
 
   @@index([email])
   @@index([isApproved, isActive])
+}
+
+model ActivityLog {
+  id            String       @id @default(uuid()) @db.Uuid
+  userId        String?      @map("user_id") @db.Uuid
+  user          User?        @relation(fields: [userId], references: [id], onDelete: SetNull)
+  companyLeadId String?      @map("company_lead_id") @db.Uuid
+  companyLead   CompanyLead? @relation(fields: [companyLeadId], references: [id], onDelete: Cascade)
+  action        String
+  details       String       @db.Text
+  metadata      Json?
+  createdAt     DateTime     @default(now()) @map("created_at")
+
+  @@index([userId, createdAt])
+  @@index([companyLeadId, createdAt])
+  @@index([createdAt])
+}
+
+model SystemSetting {
+  key       String   @id
+  value     String   @db.Text
+  updatedBy String?  @map("updated_by")
+  updatedAt DateTime @updatedAt @map("updated_at")
 }
 
 model AppLog {

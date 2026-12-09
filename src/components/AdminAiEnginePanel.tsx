@@ -55,8 +55,9 @@ export function AdminAiEnginePanel() {
         });
         return;
       }
-      setSelectedModel(data.geminiModel);
-      setSavedModel(data.geminiModel);
+      const activeModel = data.active_ai_model ?? data.geminiModel;
+      setSelectedModel(activeModel);
+      setSavedModel(activeModel);
       setUpdatedBy(data.updatedBy ?? null);
       setUpdatedAt(data.updatedAt ?? null);
     } catch {
@@ -81,7 +82,10 @@ export function AdminAiEnginePanel() {
       const res = await fetch("/api/admin/settings", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ geminiModel: selectedModel }),
+        body: JSON.stringify({
+          active_ai_model: selectedModel,
+          geminiModel: selectedModel,
+        }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -91,12 +95,13 @@ export function AdminAiEnginePanel() {
         });
         return;
       }
-      setSavedModel(data.geminiModel);
+      const nextSaved = data.active_ai_model ?? data.geminiModel;
+      setSavedModel(nextSaved);
       setUpdatedBy(data.updatedBy ?? null);
       setUpdatedAt(data.updatedAt ?? null);
       setNotice({
         type: "success",
-        text: `Active AI engine updated to ${data.geminiModel} for all workspace runs.`,
+        text: `Active AI engine (SystemSetting: active_ai_model) updated to ${nextSaved}.`,
       });
     } catch {
       setNotice({
@@ -167,6 +172,60 @@ export function AdminAiEnginePanel() {
           aria-labelledby="ai-engine-heading"
           className="space-y-5"
         >
+          <div className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 p-3">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+              Quick Presets:
+            </span>
+            <button
+              type="button"
+              onClick={() => setSelectedModel("gemini-3.5-flash-lite")}
+              className={cn(
+                "rounded-md border px-2.5 py-1 text-xs font-semibold transition",
+                selectedModel === "gemini-3.5-flash-lite"
+                  ? "border-indigo-300 bg-indigo-50 text-indigo-700"
+                  : "border-slate-200 bg-white text-slate-600 hover:bg-slate-100"
+              )}
+            >
+              Fast / Lightweight (3.5 Flash-Lite)
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelectedModel("gemini-3.8-flash-lite")}
+              className={cn(
+                "rounded-md border px-2.5 py-1 text-xs font-semibold transition",
+                selectedModel === "gemini-3.8-flash-lite"
+                  ? "border-indigo-300 bg-indigo-50 text-indigo-700"
+                  : "border-slate-200 bg-white text-slate-600 hover:bg-slate-100"
+              )}
+            >
+              Latest Fast (3.8 Flash-Lite)
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelectedModel("gemini-3.5-flash")}
+              className={cn(
+                "rounded-md border px-2.5 py-1 text-xs font-semibold transition",
+                selectedModel === "gemini-3.5-flash"
+                  ? "border-indigo-300 bg-indigo-50 text-indigo-700"
+                  : "border-slate-200 bg-white text-slate-600 hover:bg-slate-100"
+              )}
+            >
+              Standard Flash (3.5)
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelectedModel("gemini-3.8-flash")}
+              className={cn(
+                "rounded-md border px-2.5 py-1 text-xs font-semibold transition",
+                selectedModel === "gemini-3.8-flash"
+                  ? "border-indigo-300 bg-indigo-50 text-indigo-700"
+                  : "border-slate-200 bg-white text-slate-600 hover:bg-slate-100"
+              )}
+            >
+              Standard Flash (3.8)
+            </button>
+          </div>
+
           <fieldset className="space-y-3">
             <legend className="text-xs font-semibold uppercase tracking-wider text-slate-600">
               Select Gemini Model (3.5 &amp; 3.8 Flash / Flash-Lite)

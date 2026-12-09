@@ -30,6 +30,7 @@ import {
   buildLinkedInPeopleSearchUrl,
   formatWhatsAppNumber,
 } from "@/lib/normalize";
+import { buildStaticOutreachTemplate } from "@/lib/industryDomains";
 import {
   STATUS_OPTIONS,
   cn,
@@ -40,9 +41,12 @@ import {
 interface LeadDossierDrawerProps {
   lead: CompanyLeadDTO | null;
   selectedModel: GeminiFlashModelId;
+  remainingCredits: number | null;
+  dailyApiLimit: number;
   onClose: () => void;
   onLeadUpdated: (updated: CompanyLeadDTO) => void;
   onLeadBlacklisted: (id: string) => void;
+  onQuotaUpdated?: () => Promise<void>;
 }
 
 function getEmailBadgeLabel(status: string | null | undefined): string {
@@ -75,13 +79,17 @@ function isPositiveEmailStatus(status: string | null | undefined): boolean {
 export function LeadDossierDrawer({
   lead,
   selectedModel,
+  remainingCredits,
+  dailyApiLimit,
   onClose,
   onLeadUpdated,
   onLeadBlacklisted,
+  onQuotaUpdated,
 }: LeadDossierDrawerProps) {
   const [pitchDraft, setPitchDraft] = useState("");
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [isSavingPitch, setIsSavingPitch] = useState(false);
+  const [isGeneratingPitch, setIsGeneratingPitch] = useState(false);
   const [isEnrichingApollo, setIsEnrichingApollo] = useState(false);
   const [isRetryingApify, setIsRetryingApify] = useState(false);
   const [confirmApolloOpen, setConfirmApolloOpen] = useState(false);
@@ -93,7 +101,17 @@ export function LeadDossierDrawer({
 
   useEffect(() => {
     if (lead) {
-      setPitchDraft(lead.outreachPitch || "");
+      const savedPitch = lead.outreachPitch?.trim();
+      setPitchDraft(
+        savedPitch
+          ? savedPitch
+          : buildStaticOutreachTemplate({
+              companyName: lead.companyName,
+              industryDomain: lead.industryDomain,
+              jobTitle: lead.jobSignals[0]?.jobTitle,
+              contactName: lead.decisionMakers[0]?.fullName,
+            })
+      );
       setActionNotice(null);
       setAtsExportJson(null);
       setConfirmApolloOpen(false);
@@ -190,6 +208,38 @@ export function LeadDossierDrawer({
     }
   };
 
+  const handleGenerateAiPitch = async () => {
+    setIsGeneratingPitch(true);
+    setActionNotice(null);
+    try {
+      const res = await fetch(`/api/leads/${lead.id}/generate-pitch`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ model: selectedModel }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || "Failed to generate AI pitch.");
+      }
+      if (data.outreachPitch) {
+        setPitchDraft(data.outreachPitch);
+      }
+      if (data.lead) {
+        onLeadUpdated(data.lead);
+      }
+      if (onQuotaUpdated) void onQuotaUpdated();
+      setActionNotice(
+        `AI pitch generated with ${data.model ?? selectedModel} (1 credit used).`
+      );
+    } catch (err) {
+      setActionNotice(
+        err instanceof Error ? err.message : "Failed to generate AI pitch."
+      );
+    } finally {
+      setIsGeneratingPitch(false);
+    }
+  };
+
   const handleManualApolloEnrich = async () => {
     setIsEnrichingApollo(true);
     setActionNotice(null);
@@ -207,9 +257,19 @@ export function LeadDossierDrawer({
         throw new Error(data.error || "Apollo enrichment failed.");
       }
       setConfirmApolloOpen(false);
+      if (onQuotaUpdated) void onQuotaUpdated();
       if (data.lead) {
         onLeadUpdated(data.lead);
-        setPitchDraft(data.lead.outreachPitch || "");
+        setPitchDraft(
+          data.lead.outreachPitch?.trim()
+            ? data.lead.outreachPitch
+            : buildStaticOutreachTemplate({
+                companyName: data.lead.companyName,
+                industryDomain: data.lead.industryDomain,
+                jobTitle: data.lead.jobSignals?.[0]?.jobTitle,
+                contactName: data.lead.decisionMakers?.[0]?.fullName,
+              })
+        );
         if (data.warning) {
           setActionNotice(data.warning);
         } else if (data.phoneRevealResult?.warning) {
@@ -240,23 +300,24 @@ export function LeadDossierDrawer({
       });
       const data = await res.json();
       if (!res.ok) {
-        throw new Error(data.error || "Apify retry failed.");
+        throw new Error(data.error || "Contact lookup failed.");
       }
+      if (onQuotaUpdated) void onQuotaUpdated();
       if (data.lead) {
         onLeadUpdated(data.lead);
       }
       if (data.hasDirectContact) {
         setActionNotice(
-          "Apify Tiers 1-2 retry succeeded and recovered direct contact details."
+          "Contact lookup succeeded and recovered direct HR contact details."
         );
       } else {
         setActionNotice(
-          data.error || "Apify retry completed but still found no direct contact."
+          data.error || "Lookup completed but still found no direct contact."
         );
       }
     } catch (err) {
       setActionNotice(
-        err instanceof Error ? err.message : "Failed to retry Apify enrichment."
+        err instanceof Error ? err.message : "Failed to run contact lookup."
       );
     } finally {
       setIsRetryingApify(false);
@@ -316,6 +377,9 @@ export function LeadDossierDrawer({
               <h2 className="text-lg font-bold text-slate-900 truncate">
                 {lead.companyName}
               </h2>
+              <span className="rounded-full border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold text-indigo-700">
+                {lead.industryDomain}
+              </span>
               <LeadScoreBadge score={lead.leadScore} />
               <LeadStatusBadge status={lead.status} />
             </div>
@@ -458,95 +522,92 @@ export function LeadDossierDrawer({
                 HR &amp; Decision Makers ({lead.decisionMakers.length})
               </h3>
 
-              {/* Tier 3 Manual Apollo Button ONLY on final missed contacts */}
-              {isFinalMissedContact && (
-                <div className="flex items-center gap-2">
+              {/* Manual Contact Lookup ("Find Contact") — never auto-runs on drawer open */}
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void handleRetryApify()}
+                  disabled={isRetryingApify || isEnrichingApollo}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  <RefreshCw
+                    className={cn(
+                      "h-3 w-3",
+                      isRetryingApify && "animate-spin"
+                    )}
+                  />
+                  {isRetryingApify ? "Looking up..." : "Find Contact (1 credit)"}
+                </button>
+
+                <div className="relative">
                   <button
                     type="button"
-                    onClick={() => void handleRetryApify()}
-                    disabled={isRetryingApify || isEnrichingApollo}
-                    className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 hover:text-indigo-700 hover:underline disabled:opacity-50"
+                    onClick={() => setConfirmApolloOpen((p) => !p)}
+                    disabled={isEnrichingApollo || isRetryingApify}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-60"
                   >
-                    <RefreshCw
-                      className={cn(
-                        "h-3 w-3",
-                        isRetryingApify && "animate-spin"
-                      )}
-                    />
-                    {isRetryingApify ? "Retrying Apify..." : "Retry Apify"}
+                    {isEnrichingApollo ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Sparkles className="h-3.5 w-3.5 text-amber-700" />
+                    )}
+                    Find Contact via Apollo
                   </button>
 
-                  <div className="relative">
-                    <button
-                      type="button"
-                      onClick={() => setConfirmApolloOpen((p) => !p)}
-                      disabled={isEnrichingApollo || isRetryingApify}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-60"
+                  {confirmApolloOpen && (
+                    <div
+                      role="dialog"
+                      aria-label="Confirm manual Apollo enrichment"
+                      className="absolute right-0 top-full z-20 mt-2 w-72 rounded-xl border border-slate-200 bg-white p-3.5 shadow-xl space-y-3"
                     >
-                      {isEnrichingApollo ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <Sparkles className="h-3.5 w-3.5 text-amber-700" />
-                      )}
-                      Enrich with Apollo
-                    </button>
-
-                    {confirmApolloOpen && (
-                      <div
-                        role="dialog"
-                        aria-label="Confirm manual Apollo enrichment"
-                        className="absolute right-0 top-full z-20 mt-2 w-72 rounded-xl border border-slate-200 bg-white p-3.5 shadow-xl space-y-3"
-                      >
-                        <div className="text-xs font-semibold text-slate-900">
-                          Spend Apollo credit for {lead.companyName}?
-                        </div>
-                        <p className="text-[11px] leading-relaxed text-slate-600">
-                          Automated Apify Tiers 1 &amp; 2 found no direct
-                          contact. Running Apollo will search and match HR
-                          contacts manually.
-                        </p>
-
-                        <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs text-slate-700">
-                          <input
-                            type="checkbox"
-                            checked={includePhoneReveal}
-                            onChange={(e) =>
-                              setIncludePhoneReveal(e.target.checked)
-                            }
-                            className="h-3.5 w-3.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
-                          />
-                          <span>Include mobile reveal (extra credit)</span>
-                        </label>
-
-                        <div className="flex items-center justify-end gap-2">
-                          <button
-                            type="button"
-                            onClick={() => setConfirmApolloOpen(false)}
-                            className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-slate-50"
-                          >
-                            Cancel
-                          </button>
-                          <button
-                            type="button"
-                            disabled={isEnrichingApollo}
-                            onClick={() => void handleManualApolloEnrich()}
-                            className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-60"
-                          >
-                            {isEnrichingApollo ? (
-                              <>
-                                <Loader2 className="h-3 w-3 animate-spin" />
-                                Enriching...
-                              </>
-                            ) : (
-                              "Run Apollo"
-                            )}
-                          </button>
-                        </div>
+                      <div className="text-xs font-semibold text-slate-900">
+                        Run manual Apollo lookup for {lead.companyName}?
                       </div>
-                    )}
-                  </div>
+                      <p className="text-[11px] leading-relaxed text-slate-600">
+                        Consumes 1 daily API credit. Searches Apollo for HR/Founder
+                        email and profile details.
+                      </p>
+
+                      <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs text-slate-700">
+                        <input
+                          type="checkbox"
+                          checked={includePhoneReveal}
+                          onChange={(e) =>
+                            setIncludePhoneReveal(e.target.checked)
+                          }
+                          className="h-3.5 w-3.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                        />
+                        <span>Include mobile reveal (extra Apollo credit)</span>
+                      </label>
+
+                      <div className="flex items-center justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setConfirmApolloOpen(false)}
+                          className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-slate-50"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isEnrichingApollo}
+                          onClick={() => void handleManualApolloEnrich()}
+                          className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-60"
+                        >
+                          {isEnrichingApollo ? (
+                            <>
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                              Enriching...
+                            </>
+                          ) : (
+                            "Run Apollo"
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
-              )}
+              </div>
             </div>
 
             {isFinalMissedContact && (
@@ -700,19 +761,48 @@ export function LeadDossierDrawer({
 
           {/* One-Click Outreach Box */}
           <section className="space-y-3 rounded-xl border border-indigo-200 bg-indigo-50/40 p-4">
-            <div className="flex items-center justify-between">
-              <h3 className="flex items-center gap-2 text-sm font-semibold text-slate-900">
-                <Sparkles className="h-4 w-4 text-indigo-600" />
-                One-Click B2B Outreach Pitch
-              </h3>
-              <button
-                type="button"
-                onClick={handleSavePitch}
-                disabled={isSavingPitch}
-                className="text-xs font-medium text-indigo-700 hover:underline disabled:opacity-50"
-              >
-                {isSavingPitch ? "Saving..." : "Save edits"}
-              </button>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+                  <Sparkles className="h-4 w-4 text-indigo-600" />
+                  One-Click B2B Outreach Pitch
+                </h3>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  Pre-filled with a zero-token static template. Click Generate AI Pitch to tailor it via Gemini.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void handleGenerateAiPitch()}
+                  disabled={
+                    isGeneratingPitch ||
+                    (dailyApiLimit >= 0 && (remainingCredits ?? 0) < 1)
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-indigo-700 shadow-sm hover:bg-indigo-50 disabled:opacity-50"
+                >
+                  {isGeneratingPitch ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Sparkles className="h-3.5 w-3.5" />
+                  )}
+                  {isGeneratingPitch
+                    ? "Generating..."
+                    : `Generate AI Pitch (${
+                        dailyApiLimit < 0
+                          ? "Unlimited"
+                          : `${remainingCredits ?? 0}/${dailyApiLimit} left • 1 credit`
+                      })`}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSavePitch}
+                  disabled={isSavingPitch}
+                  className="text-xs font-medium text-indigo-700 hover:underline disabled:opacity-50"
+                >
+                  {isSavingPitch ? "Saving..." : "Save edits"}
+                </button>
+              </div>
             </div>
 
             <textarea
@@ -786,10 +876,19 @@ export function LeadDossierDrawer({
         </div>
 
         {/* Footer Actions */}
-        <div className="flex items-center justify-between border-t border-slate-200 bg-slate-50 px-6 py-3">
-          <span className="text-xs text-slate-500">
-            Last updated {formatRelativeDate(lead.updatedAt)}
-          </span>
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-slate-50 px-6 py-3">
+          <div className="text-xs text-slate-500">
+            <span>Updated {formatRelativeDate(lead.updatedAt)}</span>
+            {lead.updatedByUser && (
+              <span> by {lead.updatedByUser.fullName}</span>
+            )}
+            {lead.createdByUser && (
+              <span className="text-slate-400">
+                {" "}
+                • Created by {lead.createdByUser.fullName}
+              </span>
+            )}
+          </div>
           <button
             type="button"
             onClick={handleBlacklist}

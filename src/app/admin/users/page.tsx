@@ -60,6 +60,7 @@ export default function AdminUsersPage() {
   const [filter, setFilter] = useState<UserFilter>("ALL");
   const [searchQuery, setSearchQuery] = useState("");
   const [busyUserId, setBusyUserId] = useState<string | null>(null);
+  const [quotaDrafts, setQuotaDrafts] = useState<Record<string, string>>({});
 
   const [banner, setBanner] = useState<{
     type: "success" | "error";
@@ -101,7 +102,13 @@ export default function AdminUsersPage() {
         });
         return;
       }
-      setUsers(data.users ?? []);
+      const list = (data.users ?? []) as PublicUserDTO[];
+      setUsers(list);
+      const nextDrafts: Record<string, string> = {};
+      for (const u of list) {
+        nextDrafts[u.id] = String(u.daily_api_limit);
+      }
+      setQuotaDrafts(nextDrafts);
     } catch {
       setBanner({
         type: "error",
@@ -215,6 +222,127 @@ export default function AdminUsersPage() {
       setBanner({
         type: "error",
         text: "Failed to reach server while updating approval status.",
+      });
+    } finally {
+      setBusyUserId(null);
+    }
+  };
+
+  const handleChangeRole = async (
+    target: PublicUserDTO,
+    nextRole: "user" | "super_user"
+  ) => {
+    setBusyUserId(target.id);
+    setBanner(null);
+    try {
+      const res = await fetch(`/api/admin/users/${target.id}/approve`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ role: nextRole }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setBanner({
+          type: "error",
+          text: data.error || "Failed to update user role.",
+        });
+        return;
+      }
+      const updated = data.user as PublicUserDTO;
+      setUsers((prev) => prev.map((u) => (u.id === target.id ? updated : u)));
+      setQuotaDrafts((prev) => ({
+        ...prev,
+        [target.id]: String(updated.daily_api_limit),
+      }));
+      setBanner({
+        type: "success",
+        text: `Updated ${target.email} role to ${nextRole} (daily limit: ${updated.daily_api_limit}).`,
+      });
+    } catch {
+      setBanner({
+        type: "error",
+        text: "Network error while updating user role.",
+      });
+    } finally {
+      setBusyUserId(null);
+    }
+  };
+
+  const handleSaveQuota = async (target: PublicUserDTO) => {
+    const rawLimit = Number(quotaDrafts[target.id] ?? target.daily_api_limit);
+    if (!Number.isFinite(rawLimit) || rawLimit < -1) {
+      setBanner({
+        type: "error",
+        text: "Daily API limit must be -1 (unlimited) or a non-negative integer.",
+      });
+      return;
+    }
+
+    setBusyUserId(target.id);
+    setBanner(null);
+    try {
+      const res = await fetch(`/api/admin/users/${target.id}/quota`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ daily_api_limit: Math.trunc(rawLimit) }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setBanner({
+          type: "error",
+          text: data.error || "Failed to update daily quota.",
+        });
+        return;
+      }
+      const updated = data.user as PublicUserDTO;
+      setUsers((prev) => prev.map((u) => (u.id === target.id ? updated : u)));
+      setQuotaDrafts((prev) => ({
+        ...prev,
+        [target.id]: String(updated.daily_api_limit),
+      }));
+      setBanner({
+        type: "success",
+        text: `Updated daily API quota for ${target.email} to ${
+          updated.daily_api_limit < 0 ? "Unlimited" : updated.daily_api_limit
+        }.`,
+      });
+    } catch {
+      setBanner({
+        type: "error",
+        text: "Network error while updating user quota.",
+      });
+    } finally {
+      setBusyUserId(null);
+    }
+  };
+
+  const handleResetDailyQuota = async (target: PublicUserDTO) => {
+    setBusyUserId(target.id);
+    setBanner(null);
+    try {
+      const res = await fetch(`/api/admin/users/${target.id}/quota`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reset_today: true }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setBanner({
+          type: "error",
+          text: data.error || "Failed to reset daily counter.",
+        });
+        return;
+      }
+      const updated = data.user as PublicUserDTO;
+      setUsers((prev) => prev.map((u) => (u.id === target.id ? updated : u)));
+      setBanner({
+        type: "success",
+        text: `Reset today's API usage counter to 0 for ${target.email}.`,
+      });
+    } catch {
+      setBanner({
+        type: "error",
+        text: "Network error while resetting daily counter.",
       });
     } finally {
       setBusyUserId(null);
@@ -637,6 +765,9 @@ export default function AdminUsersPage() {
                     Access Status
                   </th>
                   <th scope="col" className="px-4 py-3">
+                    Daily API Quota
+                  </th>
+                  <th scope="col" className="px-4 py-3">
                     Created (UTC)
                   </th>
                   <th scope="col" className="px-5 py-3 text-right">
@@ -648,7 +779,7 @@ export default function AdminUsersPage() {
                 {loadingUsers ? (
                   <tr>
                     <td
-                      colSpan={5}
+                      colSpan={6}
                       className="px-5 py-12 text-center text-xs text-slate-500"
                     >
                       <Loader2 className="mx-auto mb-2 h-5 w-5 animate-spin text-indigo-600" />
@@ -658,7 +789,7 @@ export default function AdminUsersPage() {
                 ) : filteredUsers.length === 0 ? (
                   <tr>
                     <td
-                      colSpan={5}
+                      colSpan={6}
                       className="px-5 py-12 text-center text-xs text-slate-500"
                     >
                       No user accounts match the current filter.
@@ -692,19 +823,28 @@ export default function AdminUsersPage() {
                         </th>
 
                         <td className="px-4 py-3.5">
-                          <span
-                            className={cn(
-                              "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold uppercase",
-                              user.role === "admin"
-                                ? "border-indigo-200 bg-indigo-50 text-indigo-700"
-                                : "border-slate-200 bg-slate-100 text-slate-700"
-                            )}
-                          >
-                            {user.role === "admin" && (
+                          {user.role === "admin" ? (
+                            <span className="inline-flex items-center gap-1 rounded-full border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold uppercase text-indigo-700">
                               <Shield className="h-3 w-3" />
-                            )}
-                            {user.role}
-                          </span>
+                              admin
+                            </span>
+                          ) : (
+                            <select
+                              value={user.role}
+                              disabled={isBusy}
+                              onChange={(e) =>
+                                void handleChangeRole(
+                                  user,
+                                  e.target.value as "user" | "super_user"
+                                )
+                              }
+                              aria-label={`Role for ${user.email}`}
+                              className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs font-semibold text-slate-700 focus:border-indigo-500 focus:outline-none disabled:opacity-50"
+                            >
+                              <option value="user">user (40/day)</option>
+                              <option value="super_user">super_user (100/day)</option>
+                            </select>
+                          )}
                         </td>
 
                         <td className="px-4 py-3.5">
@@ -723,6 +863,52 @@ export default function AdminUsersPage() {
                               <ShieldOff className="h-3 w-3" />
                               Revoked
                             </span>
+                          )}
+                        </td>
+
+                        <td className="px-4 py-3.5">
+                          {user.role === "admin" || user.daily_api_limit < 0 ? (
+                            <span className="font-mono text-xs font-semibold text-indigo-700">
+                              Unlimited ({user.api_calls_today} used today)
+                            </span>
+                          ) : (
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-mono text-xs text-slate-600">
+                                {user.api_calls_today} /
+                              </span>
+                              <input
+                                type="number"
+                                min={0}
+                                max={100000}
+                                value={quotaDrafts[user.id] ?? String(user.daily_api_limit)}
+                                onChange={(e) =>
+                                  setQuotaDrafts((prev) => ({
+                                    ...prev,
+                                    [user.id]: e.target.value,
+                                  }))
+                                }
+                                aria-label={`Daily API cap for ${user.email}`}
+                                className="w-16 rounded border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-xs text-slate-800 focus:border-indigo-500 focus:outline-none"
+                              />
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => void handleSaveQuota(user)}
+                                className="rounded border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100 disabled:opacity-50"
+                              >
+                                Save
+                              </button>
+                              {user.api_calls_today > 0 && (
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => void handleResetDailyQuota(user)}
+                                  className="rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[11px] font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-50"
+                                >
+                                  Reset
+                                </button>
+                              )}
+                            </div>
                           )}
                         </td>
 

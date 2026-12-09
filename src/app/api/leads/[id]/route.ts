@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { LeadStatus } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { guardApprovedUser } from "@/lib/auth";
+import { resolveCanonicalDomain } from "@/lib/industryDomains";
+import { recordActivityLog } from "@/lib/telemetry";
 
 export const dynamic = "force-dynamic";
 
@@ -20,6 +22,8 @@ export async function GET(req: NextRequest, context: RouteContext) {
       include: {
         jobSignals: { orderBy: { discoveredAt: "desc" } },
         decisionMakers: { orderBy: { createdAt: "asc" } },
+        createdByUser: { select: { id: true, fullName: true, email: true } },
+        updatedByUser: { select: { id: true, fullName: true, email: true } },
       },
     });
 
@@ -47,6 +51,7 @@ export async function PATCH(req: NextRequest, context: RouteContext) {
     outreachPitch?: string;
     isBlacklisted?: boolean;
     isConsultancy?: boolean;
+    industryDomain?: string;
   };
   try {
     body = await req.json();
@@ -54,25 +59,37 @@ export async function PATCH(req: NextRequest, context: RouteContext) {
     return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
   }
 
-  const data: Record<string, unknown> = {};
+  const data: Record<string, unknown> = {
+    updatedByUserId: auth.user.id,
+  };
+  const changes: string[] = [];
 
   if (body.status !== undefined) {
     if (!Object.values(LeadStatus).includes(body.status as LeadStatus)) {
       return NextResponse.json({ error: "Invalid status value." }, { status: 400 });
     }
     data.status = body.status as LeadStatus;
+    changes.push(`status -> ${body.status}`);
   }
 
   if (body.outreachPitch !== undefined) {
     data.outreachPitch = String(body.outreachPitch);
+    changes.push("updated outreach pitch");
   }
 
   if (body.isBlacklisted !== undefined) {
     data.isBlacklisted = Boolean(body.isBlacklisted);
+    changes.push(`blacklisted=${Boolean(body.isBlacklisted)}`);
   }
 
   if (body.isConsultancy !== undefined) {
     data.isConsultancy = Boolean(body.isConsultancy);
+  }
+
+  if (body.industryDomain !== undefined) {
+    const resolved = resolveCanonicalDomain(body.industryDomain);
+    data.industryDomain = resolved;
+    changes.push(`domain -> ${resolved}`);
   }
 
   try {
@@ -82,7 +99,24 @@ export async function PATCH(req: NextRequest, context: RouteContext) {
       include: {
         jobSignals: { orderBy: { discoveredAt: "desc" } },
         decisionMakers: { orderBy: { createdAt: "asc" } },
+        createdByUser: { select: { id: true, fullName: true, email: true } },
+        updatedByUser: { select: { id: true, fullName: true, email: true } },
       },
+    });
+
+    await recordActivityLog({
+      userId: auth.user.id,
+      companyLeadId: updated.id,
+      action:
+        body.isBlacklisted === true
+          ? "LEAD_BLACKLISTED"
+          : body.status !== undefined
+          ? "LEAD_STATUS_CHANGED"
+          : "LEAD_UPDATED",
+      details: `${auth.user.email} updated ${updated.companyName}: ${
+        changes.join(", ") || "lead details"
+      }`,
+      metadata: { changes, userId: auth.user.id },
     });
 
     return NextResponse.json({ lead: updated });

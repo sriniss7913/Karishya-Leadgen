@@ -169,6 +169,7 @@ export function isWithinDateWindow(
  * Computes a deterministic hash for 6-hour duplicate search caching.
  */
 export function computeQueryHash(params: {
+  industryDomain?: string;
   targetRoles: string[];
   locations: string[];
   portals: string[];
@@ -179,6 +180,7 @@ export function computeQueryHash(params: {
   jobsPerPortal: number;
 }): string {
   const normalized = {
+    industryDomain: (params.industryDomain ?? "IT & Software").toLowerCase().trim(),
     roles: [...params.targetRoles].map((s) => s.toLowerCase().trim()).sort(),
     locations: [...params.locations].map((s) => s.toLowerCase().trim()).sort(),
     portals: [...params.portals].map((s) => s.toLowerCase().trim()).sort(),
