@@ -5,9 +5,8 @@ import { ApifyDeepScanStatus, PhoneRevealStatus } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { calculateLeadScore, hasUrgencySignal } from "@/lib/normalize";
 import { recordApiUsage, recordAppLog } from "@/lib/telemetry";
+import { groundCompanyContactsWithGemini } from "@/services/geminiService";
 
-const APIFY_SEARCH_ACTOR =
-  process.env.APIFY_SEARCH_ACTOR?.trim() || "apify/google-search-scraper";
 const APIFY_PROFILE_ACTOR =
   process.env.APIFY_PROFILE_ACTOR?.trim() || "dev_fusion/linkedin-profile-scraper";
 
@@ -68,6 +67,24 @@ export function hasVerifiedDirectContact(
       );
     return hasPhone || hasVerifiedEmail;
   });
+}
+
+export function hasBothVerifiedEmailAndPhone(
+  decisionMakers: Array<{
+    email?: string | null;
+    emailStatus?: string | null;
+    phoneOrWhatsapp?: string | null;
+  }>
+): boolean {
+  const hasVerifiedEmail = decisionMakers.some(
+    (dm) =>
+      Boolean(dm.email?.trim()) &&
+      Boolean(
+        dm.emailStatus && VERIFIED_EMAIL_STATUSES.has(dm.emailStatus.toLowerCase())
+      )
+  );
+  const hasPhone = decisionMakers.some((dm) => Boolean(dm.phoneOrWhatsapp?.trim()));
+  return hasVerifiedEmail && hasPhone;
 }
 
 async function recalculateCompanyLeadScore(companyLeadId: string): Promise<number> {
@@ -318,34 +335,6 @@ async function crawlCompanyContactPages(baseUrlOrDomain: string): Promise<{
   };
 }
 
-function parsePersonFromSearchResult(item: Record<string, unknown>): {
-  url: string;
-  fullName: string;
-  designation: string;
-} | null {
-  const url =
-    typeof item.url === "string"
-      ? item.url.trim()
-      : typeof item.link === "string"
-      ? item.link.trim()
-      : "";
-  if (!url || !/linkedin\.com\/in\//i.test(url)) return null;
-
-  const title =
-    typeof item.title === "string" ? item.title.trim() : "";
-  const cleanTitle = title.replace(/\s*\|\s*LinkedIn.*$/i, "").trim();
-  const segments = cleanTitle.split(/\s+[-–|]\s+/);
-  const fullName = segments[0]?.trim() || "";
-  if (!fullName || fullName.length < 2) return null;
-
-  const designation = segments[1]?.trim() || "HR / Talent Acquisition";
-  return {
-    url: url.split("?")[0],
-    fullName,
-    designation,
-  };
-}
-
 function extractProfileContactFields(raw: Record<string, unknown>): {
   fullName: string | null;
   designation: string | null;
@@ -398,62 +387,22 @@ function extractProfileContactFields(raw: Record<string, unknown>): {
 }
 
 /**
- * Stage 2 — Tier 1 Free Contact Discovery:
- * 1. Capture job-poster names & LinkedIn URLs from job postings
- * 2. Crawl company website (/contact, /careers) + MX validate found emails
- * 3. Find HR/Founder LinkedIn URLs via apify/google-search-scraper
- * 4. Run MX + SMTP RCPT pattern verification on remaining contacts
+ * Step 2 helper: crawls homepage, /contact, /contact-us, /careers for public emails & +91 phones,
+ * validates via DNS MX, and checks SMTP RCPT / pattern_mx_valid permutations for named decision makers.
  */
-export async function runTier1ContactDiscovery(
+async function runWebsiteCrawlAndMxPatterns(
   companyLeadId: string,
-  searchRunId?: string,
-  options?: { skipExternalApifySearch?: boolean }
-): Promise<{ decisionMakersUpdated: number; leadScore: number }> {
+  searchRunId?: string
+): Promise<number> {
   const lead = await prisma.companyLead.findUnique({
     where: { id: companyLeadId },
     include: {
-      jobSignals: { orderBy: { discoveredAt: "desc" } },
       decisionMakers: { orderBy: { createdAt: "asc" } },
     },
   });
-
-  if (!lead) {
-    throw new Error(`CompanyLead not found: ${companyLeadId}`);
-  }
+  if (!lead) return 0;
 
   let decisionMakersUpdated = 0;
-
-  // 1. Job-poster capture
-  for (const job of lead.jobSignals) {
-    if (!job.jobPosterName?.trim()) continue;
-    const posterName = job.jobPosterName.trim();
-    const existing = await prisma.decisionMaker.findFirst({
-      where: {
-        companyLeadId: lead.id,
-        fullName: { equals: posterName, mode: "insensitive" },
-      },
-    });
-    if (!existing) {
-      await prisma.decisionMaker.create({
-        data: {
-          companyLeadId: lead.id,
-          fullName: posterName,
-          designation: "Job Poster / Hiring Lead",
-          linkedinProfileUrl: job.jobPosterProfileUrl?.trim() || null,
-          confidenceNote: `Captured from ${job.portalSource} job posting`,
-        },
-      });
-      decisionMakersUpdated += 1;
-    } else if (!existing.linkedinProfileUrl && job.jobPosterProfileUrl?.trim()) {
-      await prisma.decisionMaker.update({
-        where: { id: existing.id },
-        data: { linkedinProfileUrl: job.jobPosterProfileUrl.trim() },
-      });
-      decisionMakersUpdated += 1;
-    }
-  }
-
-  // 2. Crawl company website /contact & /careers
   const siteTarget = lead.website || lead.domain;
   let companyMxHosts: string[] = [];
   if (lead.domain) {
@@ -517,7 +466,7 @@ export async function runTier1ContactDiscovery(
             phoneRevealStatus: scrapedPhone
               ? PhoneRevealStatus.REVEALED
               : PhoneRevealStatus.NOT_REQUESTED,
-            confidenceNote: "Website /contact & /careers crawl + MX check",
+            confidenceNote: "Step 2: Website /contact & /careers crawl + MX check",
           },
         });
       }
@@ -525,122 +474,7 @@ export async function runTier1ContactDiscovery(
     }
   }
 
-  // 3. HR/Founder LinkedIn URL discovery via apify/google-search-scraper
-  const currentDms = await prisma.decisionMaker.findMany({
-    where: { companyLeadId: lead.id },
-  });
-  const linkedinCount = currentDms.filter((d) =>
-    Boolean(d.linkedinProfileUrl?.trim())
-  ).length;
-  const apifyToken = process.env.APIFY_API_TOKEN?.trim();
-
-  if (!options?.skipExternalApifySearch && apifyToken && linkedinCount < 2) {
-    const client = new ApifyClient({ token: apifyToken });
-    const query = `site:linkedin.com/in ("HR" OR "Talent Acquisition" OR "Recruiter" OR "Founder") "${lead.companyName}"`;
-    const startedAt = Date.now();
-    try {
-      const run = await client.actor(APIFY_SEARCH_ACTOR).call(
-        {
-          queries: query,
-          maxPagesPerQuery: 1,
-          resultsPerPage: 5,
-        },
-        { maxTotalChargeUsd: 0.03, timeout: 60, waitSecs: 70, log: null }
-      );
-
-      const costUsd =
-        typeof (run as { usageTotalUsd?: unknown })?.usageTotalUsd === "number"
-          ? (run as { usageTotalUsd: number }).usageTotalUsd
-          : 0;
-
-      let organicCount = 0;
-      if (run?.defaultDatasetId) {
-        const { items } = await client
-          .dataset(run.defaultDatasetId)
-          .listItems({ limit: 5 });
-
-        const candidates: Array<{
-          url: string;
-          fullName: string;
-          designation: string;
-        }> = [];
-
-        for (const row of items) {
-          const r = row as Record<string, unknown>;
-          const results = Array.isArray(r.organicResults)
-            ? (r.organicResults as Array<Record<string, unknown>>)
-            : [r];
-          for (const entry of results) {
-            const parsed = parsePersonFromSearchResult(entry);
-            if (parsed) candidates.push(parsed);
-          }
-        }
-
-        organicCount = candidates.length;
-
-        for (const person of candidates.slice(0, 2)) {
-          const existing = await prisma.decisionMaker.findFirst({
-            where: {
-              companyLeadId: lead.id,
-              OR: [
-                { linkedinProfileUrl: person.url },
-                { fullName: { equals: person.fullName, mode: "insensitive" } },
-              ],
-            },
-          });
-
-          if (!existing) {
-            await prisma.decisionMaker.create({
-              data: {
-                companyLeadId: lead.id,
-                fullName: person.fullName,
-                designation: person.designation,
-                linkedinProfileUrl: person.url,
-                confidenceNote: "Apify Google Search LinkedIn discovery",
-              },
-            });
-            decisionMakersUpdated += 1;
-          } else if (!existing.linkedinProfileUrl) {
-            await prisma.decisionMaker.update({
-              where: { id: existing.id },
-              data: { linkedinProfileUrl: person.url },
-            });
-            decisionMakersUpdated += 1;
-          }
-        }
-      }
-
-      await recordApiUsage({
-        provider: "apify",
-        operation: "tier1:google_search",
-        modelOrActor: APIFY_SEARCH_ACTOR,
-        status: "SUCCESS",
-        costUsd,
-        unitsCount: organicCount,
-        durationMs: Date.now() - startedAt,
-        searchRunId,
-      });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      await recordApiUsage({
-        provider: "apify",
-        operation: "tier1:google_search",
-        modelOrActor: APIFY_SEARCH_ACTOR,
-        status: "ERROR",
-        durationMs: Date.now() - startedAt,
-        errorMessage: msg,
-        searchRunId,
-      });
-      await recordAppLog({
-        level: "WARN",
-        source: "apify",
-        message: `Tier 1 Google Search LinkedIn discovery failed for ${lead.companyName}: ${msg}`,
-        metadata: { companyLeadId: lead.id, searchRunId },
-      });
-    }
-  }
-
-  // 4. MX / SMTP Pattern Verification for named decision makers without email
+  // MX + SMTP pattern verification for named decision makers without email
   if (lead.domain && companyMxHosts.length > 0) {
     const dmList = await prisma.decisionMaker.findMany({
       where: { companyLeadId: lead.id },
@@ -649,9 +483,10 @@ export async function runTier1ContactDiscovery(
 
     for (const dm of dmList) {
       if (dm.email) continue;
-      if (/talent desk/i.test(dm.fullName)) continue;
+      if (/talent desk|hiring contact/i.test(dm.fullName)) continue;
 
       const patterns = buildPatternEmails(dm.fullName, lead.domain);
+      let matchedSmtp = false;
       for (const candidate of patterns) {
         const verified = await verifyEmailViaSmtp(
           companyMxHosts,
@@ -664,12 +499,229 @@ export async function runTier1ContactDiscovery(
             data: {
               email: candidate,
               emailStatus: "smtp_verified",
-              confidenceNote: "MX + SMTP RCPT verified",
+              confidenceNote: "Step 2: MX + SMTP RCPT verified",
             },
           });
           decisionMakersUpdated += 1;
+          matchedSmtp = true;
           break;
         }
+      }
+
+      if (!matchedSmtp && patterns[0]) {
+        await prisma.decisionMaker.update({
+          where: { id: dm.id },
+          data: {
+            email: patterns[0],
+            emailStatus: "pattern_mx_valid",
+            confidenceNote: "Step 2: Corporate pattern + valid MX domain",
+          },
+        });
+        decisionMakersUpdated += 1;
+      }
+    }
+  }
+
+  return decisionMakersUpdated;
+}
+
+/**
+ * Steps 1-3 Free & Gemini-Grounded Contact Waterfall (ZERO paid Apify search actor):
+ * Step 1: Capture job-poster names, LinkedIn URLs, emails & phones from scraped JobSignals
+ * Step 2: Crawl company website (/contact, /careers) + MX/SMTP pattern verification
+ * Step 3: If still missing BOTH verified email AND phone/WhatsApp, run Gemini 3.5 Flash-Lite
+ *         Google Search grounding to find official domain, public +91 numbers, and HR LinkedIn URLs,
+ *         then immediately re-run Step 2 when a new domain or HR contact name is uncovered.
+ */
+export async function runTier1ContactDiscovery(
+  companyLeadId: string,
+  searchRunId?: string,
+  options?: { skipExternalApifySearch?: boolean }
+): Promise<{ decisionMakersUpdated: number; leadScore: number }> {
+  const lead = await prisma.companyLead.findUnique({
+    where: { id: companyLeadId },
+    include: {
+      jobSignals: { orderBy: { discoveredAt: "desc" } },
+      decisionMakers: { orderBy: { createdAt: "asc" } },
+    },
+  });
+
+  if (!lead) {
+    throw new Error(`CompanyLead not found: ${companyLeadId}`);
+  }
+
+  let decisionMakersUpdated = 0;
+
+  // Step 1: Normal Job Scraper Direct Capture (₹0)
+  for (const job of lead.jobSignals) {
+    if (!job.jobPosterName?.trim()) continue;
+    const posterName = job.jobPosterName.trim();
+    const existing = await prisma.decisionMaker.findFirst({
+      where: {
+        companyLeadId: lead.id,
+        fullName: { equals: posterName, mode: "insensitive" },
+      },
+    });
+    if (!existing) {
+      await prisma.decisionMaker.create({
+        data: {
+          companyLeadId: lead.id,
+          fullName: posterName,
+          designation: "Job Poster / Hiring Lead",
+          linkedinProfileUrl: job.jobPosterProfileUrl?.trim() || null,
+          confidenceNote: `Step 1: Captured from ${job.portalSource} job posting`,
+        },
+      });
+      decisionMakersUpdated += 1;
+    } else if (!existing.linkedinProfileUrl && job.jobPosterProfileUrl?.trim()) {
+      await prisma.decisionMaker.update({
+        where: { id: existing.id },
+        data: { linkedinProfileUrl: job.jobPosterProfileUrl.trim() },
+      });
+      decisionMakersUpdated += 1;
+    }
+  }
+
+  // Step 2: Company Website Crawl + Free MX/SMTP Pattern Verification (₹0)
+  decisionMakersUpdated += await runWebsiteCrawlAndMxPatterns(lead.id, searchRunId);
+
+  // Step 3: Gemini Web Search Grounding (gemini-3.5-flash-lite + googleSearch: {})
+  // Run ONLY if Steps 1 & 2 did not yield BOTH verified email AND phoneOrWhatsapp.
+  const dmsAfterStep2 = await prisma.decisionMaker.findMany({
+    where: { companyLeadId: lead.id },
+    orderBy: { createdAt: "asc" },
+  });
+
+  if (
+    !options?.skipExternalApifySearch &&
+    !hasBothVerifiedEmailAndPhone(dmsAfterStep2)
+  ) {
+    const geminiRes = await groundCompanyContactsWithGemini({
+      companyName: lead.companyName,
+      location: lead.jobSignals[0]?.location,
+      domainHint: lead.domain,
+      openRoles: lead.jobSignals.map((j) => j.jobTitle),
+      searchRunId,
+    });
+
+    let discoveredNewDomainOrName = false;
+    if (!geminiRes.skipped) {
+      if (
+        (geminiRes.website && !lead.website) ||
+        (geminiRes.domain && !lead.domain)
+      ) {
+        await prisma.companyLead.update({
+          where: { id: lead.id },
+          data: {
+            website: lead.website || geminiRes.website,
+            domain: lead.domain || geminiRes.domain,
+          },
+        });
+        discoveredNewDomainOrName = Boolean(geminiRes.domain && !lead.domain);
+      }
+
+      if (geminiRes.companyPhone) {
+        const firstDm = await prisma.decisionMaker.findFirst({
+          where: { companyLeadId: lead.id },
+          orderBy: { createdAt: "asc" },
+        });
+        if (firstDm && !firstDm.phoneOrWhatsapp) {
+          await prisma.decisionMaker.update({
+            where: { id: firstDm.id },
+            data: {
+              phoneOrWhatsapp: geminiRes.companyPhone,
+              phoneSource: "GEMINI_WEB_SEARCH",
+              phoneRevealStatus: PhoneRevealStatus.REVEALED,
+            },
+          });
+          decisionMakersUpdated += 1;
+        } else if (!firstDm && geminiRes.contacts.length === 0) {
+          await prisma.decisionMaker.create({
+            data: {
+              companyLeadId: lead.id,
+              fullName: `${lead.companyName} HR Desk`,
+              designation: "HR / Recruiting Contact",
+              phoneOrWhatsapp: geminiRes.companyPhone,
+              phoneSource: "GEMINI_WEB_SEARCH",
+              phoneRevealStatus: PhoneRevealStatus.REVEALED,
+              confidenceNote: "Step 3: Gemini Web Search grounding",
+            },
+          });
+          decisionMakersUpdated += 1;
+        }
+      }
+
+      for (const person of geminiRes.contacts.slice(0, 2)) {
+        let verifiedEmail: string | null = null;
+        let verifiedEmailStatus: string | null = null;
+        if (person.email) {
+          const dom = person.email.split("@")[1];
+          const mx = dom ? await resolveMxRecords(dom, searchRunId) : [];
+          if (mx.length > 0) {
+            verifiedEmail = person.email;
+            verifiedEmailStatus = "scraped_verified";
+          }
+        }
+
+        const existingDm = await prisma.decisionMaker.findFirst({
+          where: {
+            companyLeadId: lead.id,
+            OR: [
+              ...(person.linkedinProfileUrl
+                ? [{ linkedinProfileUrl: person.linkedinProfileUrl }]
+                : []),
+              { fullName: { equals: person.fullName, mode: "insensitive" } },
+            ],
+          },
+        });
+
+        if (!existingDm) {
+          await prisma.decisionMaker.create({
+            data: {
+              companyLeadId: lead.id,
+              fullName: person.fullName,
+              designation: person.designation,
+              linkedinProfileUrl: person.linkedinProfileUrl,
+              email: verifiedEmail,
+              emailStatus: verifiedEmailStatus,
+              phoneOrWhatsapp: person.phoneOrWhatsapp,
+              phoneSource: person.phoneOrWhatsapp ? "GEMINI_WEB_SEARCH" : null,
+              phoneRevealStatus: person.phoneOrWhatsapp
+                ? PhoneRevealStatus.REVEALED
+                : PhoneRevealStatus.NOT_REQUESTED,
+              confidenceNote: person.sourceNote,
+            },
+          });
+          decisionMakersUpdated += 1;
+          discoveredNewDomainOrName = true;
+        } else {
+          await prisma.decisionMaker.update({
+            where: { id: existingDm.id },
+            data: {
+              linkedinProfileUrl:
+                existingDm.linkedinProfileUrl || person.linkedinProfileUrl,
+              email: existingDm.email || verifiedEmail,
+              emailStatus: existingDm.emailStatus || verifiedEmailStatus,
+              phoneOrWhatsapp:
+                existingDm.phoneOrWhatsapp || person.phoneOrWhatsapp,
+              phoneSource:
+                existingDm.phoneSource ||
+                (person.phoneOrWhatsapp ? "GEMINI_WEB_SEARCH" : null),
+              phoneRevealStatus:
+                existingDm.phoneOrWhatsapp || person.phoneOrWhatsapp
+                  ? PhoneRevealStatus.REVEALED
+                  : existingDm.phoneRevealStatus,
+            },
+          });
+          decisionMakersUpdated += 1;
+        }
+      }
+
+      if (discoveredNewDomainOrName) {
+        decisionMakersUpdated += await runWebsiteCrawlAndMxPatterns(
+          lead.id,
+          searchRunId
+        );
       }
     }
   }
@@ -787,7 +839,7 @@ export async function runTier2ApifyProfileEnrichment(
       {
         profileUrls: linkedinUrls,
       },
-      { maxTotalChargeUsd: 0.1, timeout: 60, waitSecs: 70, log: null }
+      { maxTotalChargeUsd: 0.05, timeout: 60, waitSecs: 70, log: null }
     );
 
     const costUsd =

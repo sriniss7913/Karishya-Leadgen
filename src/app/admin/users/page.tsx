@@ -12,6 +12,7 @@ import {
   Eye,
   EyeOff,
   FileText,
+  HardDriveDownload,
   Inbox,
   KeyRound,
   Loader2,
@@ -79,6 +80,43 @@ export default function AdminUsersPage() {
   const deleteDialogRef = useRef<HTMLDialogElement>(null);
   const [deleteTarget, setDeleteTarget] = useState<PublicUserDTO | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [backingUp, setBackingUp] = useState(false);
+
+  const handleTriggerBackup = async () => {
+    setBackingUp(true);
+    setBanner(null);
+    try {
+      const res = await fetch("/api/admin/backup", { method: "POST" });
+      const data = await res.json();
+      if (!res.ok && !data.skipped) {
+        setBanner({
+          type: "error",
+          text: data.error || "Database backup failed.",
+        });
+        return;
+      }
+      if (data.skipped) {
+        setBanner({
+          type: "error",
+          text:
+            data.error ||
+            `Generated compressed snapshot (${data.sizeBytes ?? 0} bytes), but S3 credentials are not configured yet.`,
+        });
+      } else {
+        setBanner({
+          type: "success",
+          text: `PostgreSQL backup uploaded to S3 (${data.key}, ${data.sizeBytes} bytes).`,
+        });
+      }
+    } catch {
+      setBanner({
+        type: "error",
+        text: "Network error while triggering database backup.",
+      });
+    } finally {
+      setBackingUp(false);
+    }
+  };
 
   const handleSignOut = useCallback(async () => {
     await fetch("/api/auth/logout", { method: "POST" }).catch(() => undefined);
@@ -530,11 +568,12 @@ export default function AdminUsersPage() {
 
       <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-6 sm:px-6 space-y-6">
         {/* Admin Sub-Navigation */}
-        <div
-          role="tablist"
-          aria-label="Admin sections"
-          className="inline-flex flex-wrap items-center gap-1 rounded-xl border border-slate-200 bg-white p-1.5 shadow-sm"
-        >
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div
+            role="tablist"
+            aria-label="Admin sections"
+            className="inline-flex flex-wrap items-center gap-1 rounded-xl border border-slate-200 bg-white p-1.5 shadow-sm"
+          >
           <button
             type="button"
             role="tab"
@@ -609,6 +648,21 @@ export default function AdminUsersPage() {
           >
             <FileText className="h-3.5 w-3.5" />
             Application Logs
+          </button>
+          </div>
+
+          <button
+            type="button"
+            disabled={backingUp}
+            onClick={() => void handleTriggerBackup()}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-sm hover:bg-slate-50 disabled:opacity-60"
+          >
+            {backingUp ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-600" />
+            ) : (
+              <HardDriveDownload className="h-3.5 w-3.5 text-indigo-600" />
+            )}
+            {backingUp ? "Backing Up DB..." : "Backup Now (S3)"}
           </button>
         </div>
 

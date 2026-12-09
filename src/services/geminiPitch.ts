@@ -1,8 +1,10 @@
-import { GoogleGenAI } from "@google/genai";
 import { prisma } from "@/lib/prisma";
-import { getConfiguredGeminiModel } from "@/lib/settings";
 import { recordActivityLog, recordApiUsage, recordAppLog } from "@/lib/telemetry";
 import { buildStaticOutreachTemplate } from "@/lib/industryDomains";
+import {
+  GEMINI_PITCH_MODEL,
+  generatePitchWithGemini,
+} from "@/services/geminiService";
 
 export interface GeneratePitchResult {
   outreachPitch: string;
@@ -12,7 +14,7 @@ export interface GeneratePitchResult {
 
 /**
  * Generates an explicit B2B recruitment pitch via Gemini ONLY when requested
- * by a user clicking "Generate AI Pitch".
+ * by a user clicking "Generate AI Pitch" (routed to gemini-3.8-flash).
  */
 export async function generateExplicitLeadPitch(params: {
   companyLeadId: string;
@@ -31,9 +33,7 @@ export async function generateExplicitLeadPitch(params: {
     throw new Error(`CompanyLead not found: ${params.companyLeadId}`);
   }
 
-  const activeModel = await getConfiguredGeminiModel();
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-
+  const activeModel = GEMINI_PITCH_MODEL;
   const primaryDm = lead.decisionMakers[0];
   const fallbackPitch = buildStaticOutreachTemplate({
     companyName: lead.companyName,
@@ -41,12 +41,6 @@ export async function generateExplicitLeadPitch(params: {
     jobTitle: lead.jobSignals[0]?.jobTitle,
     contactName: primaryDm?.fullName,
   });
-
-  if (!apiKey || apiKey === "your-gemini-api-key-here") {
-    throw new Error(
-      "GEMINI_API_KEY is not configured. Use the static outreach template or configure GEMINI_API_KEY."
-    );
-  }
 
   const rolesSummary = lead.jobSignals
     .map(
@@ -57,34 +51,18 @@ export async function generateExplicitLeadPitch(params: {
     )
     .join("\n");
 
-  const prompt = `Write a hyper-personalized, 3-sentence B2B outreach message from a specialized recruitment/staffing agency to ${
-    primaryDm ? `${primaryDm.fullName} (${primaryDm.designation})` : "the hiring team"
-  } at "${lead.companyName}" (Industry Domain: ${lead.industryDomain}).
-
-Open roles observed:
-${rolesSummary || "- Active hiring"}
-
-Requirements:
-- Exactly 3 concise, high-signal sentences suitable for WhatsApp or Email.
-- Reference ${lead.companyName} and at least one exact open role / urgency signal.
-- Zero generic marketing fluff or placeholders like [Your Name]. Return plain text only.`;
-
   const startedAt = Date.now();
   try {
-    const ai = new GoogleGenAI({ apiKey });
-    const response = await ai.models.generateContent({
-      model: activeModel,
-      contents: prompt,
-      config: { temperature: 0.4 },
-    });
-
-    const usage = response.usageMetadata;
-    const tokensSent = usage?.promptTokenCount ?? 0;
-    const tokensReceived =
-      (usage?.candidatesTokenCount ?? 0) + (usage?.thoughtsTokenCount ?? 0);
-    const totalTokens = usage?.totalTokenCount ?? tokensSent + tokensReceived;
-
-    const pitch = response.text?.trim() || fallbackPitch;
+    const { pitch, model, tokensSent, tokensReceived, totalTokens } =
+      await generatePitchWithGemini({
+        companyName: lead.companyName,
+        industryDomain: lead.industryDomain,
+        primaryContactName: primaryDm?.fullName,
+        primaryContactDesignation: primaryDm?.designation,
+        rolesSummary,
+        fallbackPitch,
+        modelOverride: activeModel,
+      });
 
     await prisma.companyLead.update({
       where: { id: lead.id },
@@ -98,7 +76,7 @@ Requirements:
       recordApiUsage({
         provider: "gemini",
         operation: "generateExplicitPitch",
-        modelOrActor: activeModel,
+        modelOrActor: model,
         status: "SUCCESS",
         tokensSent,
         tokensReceived,
@@ -111,14 +89,14 @@ Requirements:
         userId: params.userId,
         companyLeadId: lead.id,
         action: "AI_PITCH_GENERATED",
-        details: `${params.userEmail} generated AI pitch for ${lead.companyName} using ${activeModel}.`,
-        metadata: { model: activeModel, totalTokens },
+        details: `${params.userEmail} generated AI pitch for ${lead.companyName} using ${model}.`,
+        metadata: { model, totalTokens },
       }),
     ]);
 
     return {
       outreachPitch: pitch,
-      model: activeModel,
+      model,
       usedFallback: false,
     };
   } catch (err) {

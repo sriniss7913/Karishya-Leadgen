@@ -10,7 +10,7 @@ import {
   CANONICAL_INDUSTRY_DOMAINS,
   resolveCanonicalDomain,
 } from "@/lib/industryDomains";
-import { getConfiguredGeminiModel } from "@/lib/settings";
+import { GEMINI_FAST_MODEL } from "@/services/geminiService";
 import { resolveGeminiModel } from "@/lib/utils";
 import { recordActivityLog, recordApiUsage, recordAppLog } from "@/lib/telemetry";
 import type { ApifyJobItem } from "@/services/apifyService";
@@ -247,7 +247,7 @@ export async function qualifyAndPersistJobs(params: {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   const activeModel = params.model
     ? resolveGeminiModel(params.model)
-    : await getConfiguredGeminiModel();
+    : GEMINI_FAST_MODEL;
 
   if (newCompaniesToClassify.size > 0) {
     if (apiKey && apiKey !== "your-gemini-api-key-here") {
@@ -490,6 +490,67 @@ ${JSON.stringify(summaryPayload, null, 2)}`;
           jobPosterProfileUrl: job.jobPosterProfileUrl,
         },
       });
+
+      // Step 1 direct capture: save any recruiter name, LinkedIn, email, or phone already present in job payload
+      if (
+        job.jobPosterName ||
+        job.jobPosterProfileUrl ||
+        job.posterEmail ||
+        job.posterPhone
+      ) {
+        const posterFullName =
+          job.jobPosterName?.trim() || "HR / Hiring Contact";
+        const existingDm = await prisma.decisionMaker.findFirst({
+          where: {
+            companyLeadId,
+            OR: [
+              ...(job.posterEmail ? [{ email: job.posterEmail }] : []),
+              ...(job.jobPosterProfileUrl
+                ? [{ linkedinProfileUrl: job.jobPosterProfileUrl }]
+                : []),
+              { fullName: { equals: posterFullName, mode: "insensitive" } },
+            ],
+          },
+        });
+
+        if (!existingDm) {
+          await prisma.decisionMaker.create({
+            data: {
+              companyLeadId,
+              fullName: posterFullName,
+              designation: "Job Poster / Hiring Lead",
+              email: job.posterEmail ?? null,
+              emailStatus: job.posterEmail ? "scraped_verified" : null,
+              phoneOrWhatsapp: job.posterPhone ?? null,
+              phoneSource: job.posterPhone ? "JOB_LISTING_CAPTURE" : null,
+              phoneRevealStatus: job.posterPhone ? "REVEALED" : "NOT_REQUESTED",
+              linkedinProfileUrl: job.jobPosterProfileUrl ?? null,
+              confidenceNote: `Step 1: Captured from ${job.portalSource} job listing`,
+            },
+          });
+        } else {
+          await prisma.decisionMaker.update({
+            where: { id: existingDm.id },
+            data: {
+              email: existingDm.email || job.posterEmail || null,
+              emailStatus:
+                existingDm.emailStatus ||
+                (job.posterEmail ? "scraped_verified" : null),
+              phoneOrWhatsapp:
+                existingDm.phoneOrWhatsapp || job.posterPhone || null,
+              phoneSource:
+                existingDm.phoneSource ||
+                (job.posterPhone ? "JOB_LISTING_CAPTURE" : null),
+              phoneRevealStatus:
+                existingDm.phoneOrWhatsapp || job.posterPhone
+                  ? "REVEALED"
+                  : existingDm.phoneRevealStatus,
+              linkedinProfileUrl:
+                existingDm.linkedinProfileUrl || job.jobPosterProfileUrl || null,
+            },
+          });
+        }
+      }
     }
 
     touchedLeadIds.push(companyLeadId);

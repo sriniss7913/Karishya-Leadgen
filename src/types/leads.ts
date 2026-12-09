@@ -135,6 +135,7 @@ export interface SearchRunDTO {
   companiesEnriched: number;
   warnings: string[];
   errorMessage: string | null;
+  s3ArchiveKey?: string | null;
   createdAt: string;
   updatedAt: string;
   completedAt: string | null;

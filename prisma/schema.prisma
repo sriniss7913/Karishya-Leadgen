@@ -89,6 +89,7 @@ model SearchRun {
   companiesEnriched     Int             @default(0)
   warnings              String[]        @default([])
   errorMessage          String?
+  s3ArchiveKey          String?         @map("s3_archive_key")
   createdAt             DateTime        @default(now())
   updatedAt             DateTime        @updatedAt
   completedAt           DateTime?

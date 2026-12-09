@@ -539,74 +539,75 @@ export function LeadDossierDrawer({
                   {isRetryingApify ? "Looking up..." : "Find Contact (1 credit)"}
                 </button>
 
-                <div className="relative">
-                  <button
-                    type="button"
-                    onClick={() => setConfirmApolloOpen((p) => !p)}
-                    disabled={isEnrichingApollo || isRetryingApify}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-60"
-                  >
-                    {isEnrichingApollo ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <Sparkles className="h-3.5 w-3.5 text-amber-700" />
-                    )}
-                    Find Contact via Apollo
-                  </button>
-
-                  {confirmApolloOpen && (
-                    <div
-                      role="dialog"
-                      aria-label="Confirm manual Apollo enrichment"
-                      className="absolute right-0 top-full z-20 mt-2 w-72 rounded-xl border border-slate-200 bg-white p-3.5 shadow-xl space-y-3"
+                {isFinalMissedContact && (
+                  <div className="relative">
+                    <button
+                      type="button"
+                      onClick={() => setConfirmApolloOpen((p) => !p)}
+                      disabled={isEnrichingApollo || isRetryingApify}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-60"
                     >
-                      <div className="text-xs font-semibold text-slate-900">
-                        Run manual Apollo lookup for {lead.companyName}?
-                      </div>
-                      <p className="text-[11px] leading-relaxed text-slate-600">
-                        Consumes 1 daily API credit. Searches Apollo for HR/Founder
-                        email and profile details.
-                      </p>
+                      {isEnrichingApollo ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Sparkles className="h-3.5 w-3.5 text-amber-700" />
+                      )}
+                      Enrich with Apollo
+                    </button>
 
-                      <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs text-slate-700">
-                        <input
-                          type="checkbox"
-                          checked={includePhoneReveal}
-                          onChange={(e) =>
-                            setIncludePhoneReveal(e.target.checked)
-                          }
-                          className="h-3.5 w-3.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
-                        />
-                        <span>Include mobile reveal (extra Apollo credit)</span>
-                      </label>
+                    {confirmApolloOpen && (
+                      <div
+                        role="dialog"
+                        aria-label="Confirm manual Apollo enrichment"
+                        className="absolute right-0 top-full z-20 mt-2 w-72 rounded-xl border border-slate-200 bg-white p-3.5 shadow-xl space-y-3"
+                      >
+                        <div className="text-xs font-semibold text-slate-900">
+                          Run manual Apollo lookup for {lead.companyName}?
+                        </div>
+                        <p className="text-[11px] leading-relaxed text-slate-600">
+                          Steps 1-4 (including Gemini web search &amp; Apify LinkedIn profile) found no direct contact. Consumes 1 daily API credit.
+                        </p>
 
-                      <div className="flex items-center justify-end gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setConfirmApolloOpen(false)}
-                          className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-slate-50"
-                        >
-                          Cancel
-                        </button>
-                        <button
-                          type="button"
-                          disabled={isEnrichingApollo}
-                          onClick={() => void handleManualApolloEnrich()}
-                          className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-60"
-                        >
-                          {isEnrichingApollo ? (
-                            <>
-                              <Loader2 className="h-3 w-3 animate-spin" />
-                              Enriching...
-                            </>
-                          ) : (
-                            "Run Apollo"
-                          )}
-                        </button>
+                        <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs text-slate-700">
+                          <input
+                            type="checkbox"
+                            checked={includePhoneReveal}
+                            onChange={(e) =>
+                              setIncludePhoneReveal(e.target.checked)
+                            }
+                            className="h-3.5 w-3.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                          />
+                          <span>Include mobile reveal (extra Apollo credit)</span>
+                        </label>
+
+                        <div className="flex items-center justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setConfirmApolloOpen(false)}
+                            className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-slate-50"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isEnrichingApollo}
+                            onClick={() => void handleManualApolloEnrich()}
+                            className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-60"
+                          >
+                            {isEnrichingApollo ? (
+                              <>
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                                Enriching...
+                              </>
+                            ) : (
+                              "Run Apollo"
+                            )}
+                          </button>
+                        </div>
                       </div>
-                    </div>
-                  )}
-                </div>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
 

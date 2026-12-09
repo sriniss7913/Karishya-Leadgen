@@ -1,0 +1,331 @@
+import { GoogleGenAI } from "@google/genai";
+import { recordApiUsage, recordAppLog } from "@/lib/telemetry";
+
+/**
+ * Model routing constants:
+ * - Fast classification, extraction & Google Search grounding -> gemini-3.5-flash-lite
+ * - Final B2B outreach pitch generation -> gemini-3.8-flash
+ */
+export const GEMINI_FAST_MODEL = "gemini-3.5-flash-lite" as const;
+export const GEMINI_PITCH_MODEL = "gemini-3.8-flash" as const;
+
+export interface GeminiGroundedContactPerson {
+  fullName: string;
+  designation: string;
+  linkedinProfileUrl: string | null;
+  email: string | null;
+  phoneOrWhatsapp: string | null;
+  sourceNote: string;
+}
+
+export interface GeminiGroundedCompanyResult {
+  website: string | null;
+  domain: string | null;
+  companyPhone: string | null;
+  contacts: GeminiGroundedContactPerson[];
+  skipped: boolean;
+  error?: string;
+}
+
+/**
+ * Safely parses JSON returned inside free-form grounded text (strips markdown fences
+ * and extracts outermost JSON object without combining googleSearch with responseMimeType).
+ */
+export function extractJsonFromGeminiText<T>(rawText: string): T | null {
+  if (!rawText || typeof rawText !== "string") return null;
+
+  const cleaned = rawText
+    .replace(/```json\s*/gi, "")
+    .replace(/```/g, "")
+    .trim();
+
+  try {
+    return JSON.parse(cleaned) as T;
+  } catch {
+    const startObj = cleaned.indexOf("{");
+    const endObj = cleaned.lastIndexOf("}");
+    if (startObj !== -1 && endObj > startObj) {
+      try {
+        return JSON.parse(cleaned.slice(startObj, endObj + 1)) as T;
+      } catch {
+        // Fall through
+      }
+    }
+    const startArr = cleaned.indexOf("[");
+    const endArr = cleaned.lastIndexOf("]");
+    if (startArr !== -1 && endArr > startArr) {
+      try {
+        return JSON.parse(cleaned.slice(startArr, endArr + 1)) as T;
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
+}
+
+function normalizeDomainHost(raw?: string | null): string | null {
+  if (!raw) return null;
+  try {
+    const url = raw.startsWith("http") ? raw : `https://${raw}`;
+    return new URL(url).hostname.replace(/^www\./i, "").toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+function normalizeLinkedinPersonUrl(raw?: string | null): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  const match = trimmed.match(
+    /https?:\/\/(?:[a-z]+\.)?linkedin\.com\/in\/[a-zA-Z0-9_%-]+/i
+  );
+  return match ? match[0] : null;
+}
+
+/**
+ * Step 3 Contact Discovery: Uses gemini-3.5-flash-lite with Google Search grounding
+ * to uncover official website/domain, public +91 office/WhatsApp numbers, and up to
+ * 2 HR / Talent Acquisition / Founder decision makers with LinkedIn URLs.
+ */
+export async function groundCompanyContactsWithGemini(params: {
+  companyName: string;
+  location?: string | null;
+  domainHint?: string | null;
+  openRoles?: string[];
+  searchRunId?: string;
+}): Promise<GeminiGroundedCompanyResult> {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey || apiKey === "your-gemini-api-key-here") {
+    return {
+      website: null,
+      domain: null,
+      companyPhone: null,
+      contacts: [],
+      skipped: true,
+      error: "GEMINI_API_KEY not configured",
+    };
+  }
+
+  const locationHint = params.location?.trim() || "India";
+  const rolesHint =
+    params.openRoles && params.openRoles.length > 0
+      ? params.openRoles.slice(0, 3).join(", ")
+      : "open positions";
+
+  const prompt = `Search Google to verify contact & HR decision-maker details for the hiring company "${params.companyName}" (Location: ${locationHint}, Hiring for: ${rolesHint}${
+    params.domainHint ? `, Known domain hint: ${params.domainHint}` : ""
+  }).
+
+Find ONLY real, publicly indexed details:
+1. Official company website URL and domain name, plus any public India (+91) HR/office WhatsApp or phone number (from official contact pages, Google Business profile, or Indian business directories).
+2. Up to 2 real HR Managers, Talent Acquisition Leads, Recruiters, or Founders working at "${params.companyName}", including their exact "linkedin.com/in/..." profile URL and any publicly visible corporate email or phone number.
+
+Do NOT fabricate emails, phone numbers, or LinkedIn URLs. If unknown, return null.
+
+Return ONLY a valid JSON block with this exact shape:
+{
+  "website": "https://example.com" | null,
+  "domain": "example.com" | null,
+  "companyPhone": "+91..." | null,
+  "contacts": [
+    {
+      "fullName": "Full Name",
+      "designation": "HR Manager | Talent Acquisition | Founder",
+      "linkedinProfileUrl": "https://www.linkedin.com/in/..." | null,
+      "email": "name@company.com" | null,
+      "phoneOrWhatsapp": "+91..." | null,
+      "sourceNote": "Source summary"
+    }
+  ]
+}`;
+
+  const startedAt = Date.now();
+  try {
+    const ai = new GoogleGenAI({ apiKey });
+    const response = await ai.models.generateContent({
+      model: GEMINI_FAST_MODEL,
+      contents: prompt,
+      config: {
+        tools: [{ googleSearch: {} }],
+        temperature: 0.1,
+      },
+    });
+
+    const usage = response.usageMetadata;
+    const tokensSent = usage?.promptTokenCount ?? 0;
+    const tokensReceived =
+      (usage?.candidatesTokenCount ?? 0) + (usage?.thoughtsTokenCount ?? 0);
+    const totalTokens = usage?.totalTokenCount ?? tokensSent + tokensReceived;
+
+    const rawText = response.text || "";
+    const parsed = extractJsonFromGeminiText<{
+      website?: string | null;
+      domain?: string | null;
+      companyPhone?: string | null;
+      contacts?: Array<{
+        fullName?: string;
+        designation?: string;
+        linkedinProfileUrl?: string | null;
+        email?: string | null;
+        phoneOrWhatsapp?: string | null;
+        sourceNote?: string;
+      }>;
+    }>(rawText);
+
+    const groundingChunks =
+      response.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
+    const groundingUrls = groundingChunks
+      .map((c) => c.web?.uri)
+      .filter((u): u is string => Boolean(u))
+      .slice(0, 3);
+
+    const contacts: GeminiGroundedContactPerson[] = [];
+    for (const c of parsed?.contacts ?? []) {
+      const fullName = c.fullName?.trim();
+      if (!fullName || fullName.length < 2) continue;
+      const email =
+        typeof c.email === "string" && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(c.email.trim())
+          ? c.email.trim().toLowerCase()
+          : null;
+      const linkedinProfileUrl = normalizeLinkedinPersonUrl(c.linkedinProfileUrl);
+      const phoneOrWhatsapp =
+        typeof c.phoneOrWhatsapp === "string" && c.phoneOrWhatsapp.replace(/\D/g, "").length >= 10
+          ? c.phoneOrWhatsapp.trim()
+          : null;
+
+      contacts.push({
+        fullName,
+        designation: c.designation?.trim() || "HR / Talent Acquisition",
+        linkedinProfileUrl,
+        email,
+        phoneOrWhatsapp,
+        sourceNote:
+          c.sourceNote?.trim() ||
+          (groundingUrls.length > 0
+            ? `Gemini Web Search (${groundingUrls[0]})`
+            : "Gemini Web Search grounding"),
+      });
+    }
+
+    const website =
+      typeof parsed?.website === "string" && parsed.website.trim().startsWith("http")
+        ? parsed.website.trim()
+        : null;
+    const domain =
+      normalizeDomainHost(parsed?.domain) ?? normalizeDomainHost(website);
+    const companyPhone =
+      typeof parsed?.companyPhone === "string" &&
+      parsed.companyPhone.replace(/\D/g, "").length >= 10
+        ? parsed.companyPhone.trim()
+        : null;
+
+    await recordApiUsage({
+      provider: "gemini",
+      operation: "gemini_web_grounding",
+      modelOrActor: GEMINI_FAST_MODEL,
+      status: "SUCCESS",
+      tokensSent,
+      tokensReceived,
+      totalTokens,
+      unitsCount: contacts.length,
+      durationMs: Date.now() - startedAt,
+      searchRunId: params.searchRunId,
+    });
+
+    return {
+      website,
+      domain,
+      companyPhone,
+      contacts: contacts.slice(0, 2),
+      skipped: false,
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    await recordApiUsage({
+      provider: "gemini",
+      operation: "gemini_web_grounding",
+      modelOrActor: GEMINI_FAST_MODEL,
+      status: "ERROR",
+      durationMs: Date.now() - startedAt,
+      errorMessage: msg,
+      searchRunId: params.searchRunId,
+    });
+    await recordAppLog({
+      level: "WARN",
+      source: "gemini",
+      message: `Gemini web search grounding failed for ${params.companyName}: ${msg}`,
+      metadata: { searchRunId: params.searchRunId, model: GEMINI_FAST_MODEL },
+    });
+    return {
+      website: null,
+      domain: null,
+      companyPhone: null,
+      contacts: [],
+      skipped: false,
+      error: msg,
+    };
+  }
+}
+
+/**
+ * Generates final personalized 3-sentence B2B outreach pitch using gemini-3.8-flash.
+ */
+export async function generatePitchWithGemini(params: {
+  companyName: string;
+  industryDomain: string;
+  primaryContactName?: string | null;
+  primaryContactDesignation?: string | null;
+  rolesSummary: string;
+  fallbackPitch: string;
+  modelOverride?: string;
+}): Promise<{
+  pitch: string;
+  model: string;
+  tokensSent: number;
+  tokensReceived: number;
+  totalTokens: number;
+}> {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey || apiKey === "your-gemini-api-key-here") {
+    throw new Error(
+      "GEMINI_API_KEY is not configured. Use the static outreach template or configure GEMINI_API_KEY."
+    );
+  }
+
+  const model = params.modelOverride || GEMINI_PITCH_MODEL;
+  const recipient = params.primaryContactName
+    ? `${params.primaryContactName} (${params.primaryContactDesignation || "HR / Leadership"})`
+    : "the hiring team";
+
+  const prompt = `Write a hyper-personalized, 3-sentence B2B outreach message from a specialized recruitment/staffing agency to ${recipient} at "${params.companyName}" (Industry Domain: ${params.industryDomain}).
+
+Open roles observed:
+${params.rolesSummary || "- Active hiring"}
+
+Requirements:
+- Exactly 3 concise, high-signal sentences suitable for WhatsApp or Email.
+- Reference ${params.companyName} and at least one exact open role / urgency signal.
+- Zero generic marketing fluff or placeholders like [Your Name]. Return plain text only.`;
+
+  const ai = new GoogleGenAI({ apiKey });
+  const response = await ai.models.generateContent({
+    model,
+    contents: prompt,
+    config: { temperature: 0.4 },
+  });
+
+  const usage = response.usageMetadata;
+  const tokensSent = usage?.promptTokenCount ?? 0;
+  const tokensReceived =
+    (usage?.candidatesTokenCount ?? 0) + (usage?.thoughtsTokenCount ?? 0);
+  const totalTokens = usage?.totalTokenCount ?? tokensSent + tokensReceived;
+
+  return {
+    pitch: response.text?.trim() || params.fallbackPitch,
+    model,
+    tokensSent,
+    tokensReceived,
+    totalTokens,
+  };
+}

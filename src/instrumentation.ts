@@ -1,7 +1,12 @@
 export async function register() {
   if (process.env.NEXT_RUNTIME === "nodejs") {
-    const { startCronScheduler } = await import("@/services/cronScheduler");
+    const [{ startCronScheduler }, { startDbBackupCronScheduler }] =
+      await Promise.all([
+        import("@/services/cronScheduler"),
+        import("@/services/dbBackupCron"),
+      ]);
     startCronScheduler();
+    startDbBackupCronScheduler();
 
     try {
       const { ensureInitialAdmin } = await import("@/lib/auth");

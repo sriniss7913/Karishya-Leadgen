@@ -7,6 +7,7 @@ import {
   Briefcase,
   Building2,
   CheckCircle2,
+  Download,
   ExternalLink,
   Filter,
   Inbox,
@@ -284,6 +285,51 @@ export default function DashboardPage() {
     void refreshAll();
   };
 
+  const [exportingCsv, setExportingCsv] = useState(false);
+
+  const handleExportCsv = async () => {
+    setExportingCsv(true);
+    try {
+      const res = await fetch("/api/leads/export", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          industryDomain: industryDomainFilter,
+          status: statusFilter,
+          portal: portalFilter,
+          location: locationFilter.trim(),
+          minScore: Number(minScoreFilter) || 0,
+          search: searchFilter.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setDbError(data.error || "CSV export failed.");
+        return;
+      }
+
+      if (data.downloadUrl) {
+        window.open(data.downloadUrl, "_blank", "noopener,noreferrer");
+      } else if (data.csvContent) {
+        const blob = new Blob([data.csvContent], {
+          type: "text/csv;charset=utf-8;",
+        });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = data.fileName || "karishya-leads-export.csv";
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+      }
+    } catch {
+      setDbError("Network error while exporting CSV.");
+    } finally {
+      setExportingCsv(false);
+    }
+  };
+
   if (authChecking || !currentUser) {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center">
@@ -495,6 +541,20 @@ export default function DashboardPage() {
                         By Industry Domain
                       </button>
                     </div>
+
+                    <button
+                      type="button"
+                      onClick={() => void handleExportCsv()}
+                      disabled={exportingCsv}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 shadow-sm hover:bg-slate-50 disabled:opacity-60"
+                    >
+                      {exportingCsv ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-600" />
+                      ) : (
+                        <Download className="h-3.5 w-3.5 text-indigo-600" />
+                      )}
+                      {exportingCsv ? "Exporting..." : "Export CSV"}
+                    </button>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">

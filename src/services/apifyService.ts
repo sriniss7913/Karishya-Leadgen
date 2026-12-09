@@ -27,6 +27,8 @@ export interface ApifyJobItem {
   salaryText: string | null;
   jobPosterName: string | null;
   jobPosterProfileUrl: string | null;
+  posterEmail?: string | null;
+  posterPhone?: string | null;
 }
 
 export interface ApifyExtractionParams {
@@ -44,6 +46,7 @@ export interface ApifyExtractionParams {
 
 export interface ApifyExtractionResult {
   jobs: ApifyJobItem[];
+  rawDatasets: Array<{ portal: string; items: unknown[] }>;
   warnings: string[];
   skippedDueToMissingToken: boolean;
   filteredOutByDate: number;
@@ -236,6 +239,38 @@ function normalizeApifyRecord(
 
   const desc = pickStr(raw, "descriptionText", "description", "snippet");
 
+  let posterEmail = pickStr(
+    raw,
+    "recruiterEmail",
+    "contactEmail",
+    "hrEmail",
+    "posterEmail",
+    "email"
+  );
+  if (!posterEmail && desc) {
+    const emailMatch = desc.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/);
+    if (emailMatch && !/noreply|no-reply|example\.com/i.test(emailMatch[0])) {
+      posterEmail = emailMatch[0].toLowerCase();
+    }
+  }
+
+  let posterPhone = pickStr(
+    raw,
+    "recruiterPhone",
+    "contactPhone",
+    "hrPhone",
+    "whatsapp",
+    "whatsappNumber",
+    "phone",
+    "phoneNumber"
+  );
+  if (!posterPhone && desc) {
+    const phoneMatch = desc.match(/(?:\+91[\s-]?)?[6-9]\d{4}[\s-]?\d{5}/);
+    if (phoneMatch) {
+      posterPhone = phoneMatch[0].trim();
+    }
+  }
+
   return {
     companyName,
     companyWebsite,
@@ -252,6 +287,8 @@ function normalizeApifyRecord(
     salaryText,
     jobPosterName,
     jobPosterProfileUrl,
+    posterEmail: posterEmail ? posterEmail.toLowerCase() : null,
+    posterPhone,
   };
 }
 
@@ -360,6 +397,7 @@ export async function extractJobsViaApify(
   if (!token) {
     return {
       jobs: [],
+      rawDatasets: [],
       warnings: [
         "APIFY_API_TOKEN is not configured. Skipping Apify multi-portal scraping.",
       ],
@@ -408,7 +446,12 @@ export async function extractJobsViaApify(
             durationMs: Date.now() - startedAt,
             searchRunId: params.searchRunId,
           });
-          return { portal, items: [] as ApifyJobItem[], filteredCount: 0 };
+          return {
+            portal,
+            rawItems: [] as unknown[],
+            items: [] as ApifyJobItem[],
+            filteredCount: 0,
+          };
         }
 
         const { items } = await client.dataset(run.defaultDatasetId).listItems({
@@ -444,7 +487,7 @@ export async function extractJobsViaApify(
           searchRunId: params.searchRunId,
         });
 
-        return { portal, items: normalized, filteredCount };
+        return { portal, rawItems: items as unknown[], items: normalized, filteredCount };
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         await recordApiUsage({
@@ -472,6 +515,7 @@ export async function extractJobsViaApify(
   );
 
   const jobs: ApifyJobItem[] = [];
+  const rawDatasets: Array<{ portal: string; items: unknown[] }> = [];
   const warnings: string[] = [];
   let filteredOutByDate = 0;
 
@@ -479,6 +523,7 @@ export async function extractJobsViaApify(
     const portalName = portals[idx];
     if (res.status === "fulfilled") {
       jobs.push(...res.value.items);
+      rawDatasets.push({ portal: portalName, items: res.value.rawItems });
       filteredOutByDate += res.value.filteredCount;
     } else {
       const reason =
@@ -489,6 +534,7 @@ export async function extractJobsViaApify(
 
   return {
     jobs,
+    rawDatasets,
     warnings,
     skippedDueToMissingToken: false,
     filteredOutByDate,
