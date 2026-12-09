@@ -364,9 +364,13 @@ ${JSON.stringify(summaryPayload, null, 2)}`;
   let consultanciesFiltered = 0;
   let companiesUpserted = 0;
   const touchedLeadIds: string[] = [];
+  const MAX_NET_NEW_COMPANIES_PER_RUN = 100;
 
   for (const [norm, group] of grouped.entries()) {
     const existing = existingByNorm.get(norm);
+    if (!existing && companiesUpserted >= MAX_NET_NEW_COMPANIES_PER_RUN) {
+      break;
+    }
     const aiInfo = aiQualifications.get(norm);
 
     const detectedConsultancy = existing

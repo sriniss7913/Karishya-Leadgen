@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { guardApprovedUser } from "@/lib/auth";
-import { resolveCanonicalDomain } from "@/lib/industryDomains";
+import {
+  getDomainFilterValues,
+} from "@/lib/industryDomains";
 import { prisma } from "@/lib/prisma";
 import { recordActivityLog, recordAppLog } from "@/lib/telemetry";
 import { uploadBufferToS3 } from "@/services/s3StorageService";
@@ -45,7 +47,7 @@ export async function POST(req: NextRequest) {
           ? { id: { in: body.leadIds } }
           : {}),
         ...(body.industryDomain && body.industryDomain !== "ALL"
-          ? { industryDomain: resolveCanonicalDomain(body.industryDomain) }
+          ? { industryDomain: { in: getDomainFilterValues(body.industryDomain) } }
           : {}),
         ...(body.status && body.status !== "ALL"
           ? { status: body.status as never }

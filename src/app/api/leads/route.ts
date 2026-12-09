@@ -3,7 +3,11 @@ import { DateFilterType, LeadStatus, Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { guardApprovedUser } from "@/lib/auth";
 import { resolveDateWindow } from "@/lib/dateFilter";
-import { CANONICAL_INDUSTRY_DOMAINS } from "@/lib/industryDomains";
+import {
+  CANONICAL_INDUSTRY_DOMAINS,
+  getDomainFilterValues,
+  resolveCanonicalDomain,
+} from "@/lib/industryDomains";
 import { recordActivityLog } from "@/lib/telemetry";
 
 export const dynamic = "force-dynamic";
@@ -39,7 +43,7 @@ export async function GET(req: NextRequest) {
     };
 
     if (industryDomainParam && industryDomainParam !== "ALL") {
-      where.industryDomain = industryDomainParam;
+      where.industryDomain = { in: getDomainFilterValues(industryDomainParam) };
     }
 
     if (
@@ -170,7 +174,8 @@ export async function GET(req: NextRequest) {
       domainCounts[d] = 0;
     }
     for (const row of groupedDomains) {
-      domainCounts[row.industryDomain] = row._count._all;
+      const canonical = resolveCanonicalDomain(row.industryDomain);
+      domainCounts[canonical] = (domainCounts[canonical] ?? 0) + row._count._all;
     }
 
     const filteredLeads = dateCutoff

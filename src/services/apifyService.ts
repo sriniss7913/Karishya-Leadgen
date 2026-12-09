@@ -6,14 +6,17 @@ import {
   resolveDateWindow,
   type DateWindow,
 } from "@/lib/dateFilter";
+import {
+  buildPortalQueries,
+  type PortalQueryPlan,
+} from "@/config/domainRoleExpansions";
 import { PORTAL_OPTIONS } from "@/lib/utils";
 import { recordApiUsage, recordAppLog } from "@/lib/telemetry";
-import {
-  getDomainSearchKeywords,
-  resolveCanonicalDomain,
-} from "@/lib/industryDomains";
+import { resolveCanonicalDomain } from "@/lib/industryDomains";
 
-const TOTAL_LEADS_PER_RUN = 100;
+const MAX_OVERSAMPLED_JOBS_FOR_QUALIFICATION = 250;
+const LINKEDIN_OVERSAMPLED_LIMIT = 150;
+const PORTAL_OVERSAMPLED_LIMIT = 60;
 
 export interface ApifyJobItem {
   companyName: string;
@@ -325,41 +328,31 @@ function buildActorInputForPortal(
   portal: string,
   params: ApifyExtractionParams,
   window: DateWindow,
-  portalLimit: number
+  queryPlan: PortalQueryPlan
 ): { actorId: string; input: Record<string, unknown> } {
-  const jobsLimit = Math.max(1, portalLimit);
-  const domain = resolveCanonicalDomain(params.industryDomain);
-  const domainKeywords = getDomainSearchKeywords(domain);
-  const customRoleTerms = extractCustomRoleTerms(params.targetRoles, domain);
-  const searchTerms =
-    customRoleTerms.length > 0 ? customRoleTerms : domainKeywords;
-  const combinedQuery = searchTerms
-    .slice(0, 4)
-    .map((t) => (t.includes(" ") ? `"${t}"` : t))
-    .join(" OR ");
-  const rolesQuery = searchTerms.join(" OR ");
   const cappedLocations = (
     params.locations.length > 0 ? params.locations : ["India"]
   ).slice(0, 3);
-  const perUrlLimit = Math.max(
-    1,
-    Math.ceil(jobsLimit / cappedLocations.length)
-  );
   const primaryLocation = cappedLocations[0] || "India";
 
   if (portal === "LinkedIn") {
     const fTpr = mapLinkedInFpr(params.dateFilterType, window.daysBack);
-    const urls = cappedLocations.map(
-      (loc) =>
-        `https://www.linkedin.com/jobs/search/?keywords=${encodeURIComponent(
-          combinedQuery
-        )}&location=${encodeURIComponent(loc)}&f_TPR=${fTpr}`
+    // Use grouped Boolean OR queries (4 roles each -> 2 queries covering 8 distinct roles)
+    // across primary/top locations with oversampled limitPerSource = 150.
+    const linkedinLocations = cappedLocations.slice(0, 2);
+    const urls = queryPlan.linkedinBooleanQueries.flatMap((booleanQuery) =>
+      linkedinLocations.map(
+        (loc) =>
+          `https://www.linkedin.com/jobs/search/?keywords=${encodeURIComponent(
+            booleanQuery
+          )}&location=${encodeURIComponent(loc)}&f_TPR=${fTpr}`
+      )
     );
     return {
       actorId: DEFAULT_ACTORS.LinkedIn,
       input: {
         urls,
-        limitPerSource: perUrlLimit,
+        limitPerSource: LINKEDIN_OVERSAMPLED_LIMIT,
         scrapeCompany: false,
       },
     };
@@ -367,33 +360,41 @@ function buildActorInputForPortal(
 
   if (portal === "Indeed") {
     const fromAge = mapIndeedFromAge(params.dateFilterType, window.daysBack);
-    const startUrls = cappedLocations.map((loc) => ({
+    const indeedRoles = queryPlan.individualRoles.slice(0, 4);
+    const startUrls = indeedRoles.map((role, idx) => ({
       url: `https://in.indeed.com/jobs?q=${encodeURIComponent(
-        combinedQuery
-      )}&l=${encodeURIComponent(loc)}&fromage=${fromAge}&sort=date`,
+        role
+      )}&l=${encodeURIComponent(
+        cappedLocations[idx % cappedLocations.length]
+      )}&fromage=${fromAge}&sort=date`,
     }));
     return {
       actorId: DEFAULT_ACTORS.Indeed,
       input: {
         startUrls,
         country: "IN",
-        maxItemsPerSearch: perUrlLimit,
+        maxItemsPerSearch: PORTAL_OVERSAMPLED_LIMIT,
         parseCompanyDetails: false,
         saveOnlyUniqueItems: true,
       },
     };
   }
 
+  const portalRolesQuery = queryPlan.individualRoles
+    .slice(0, 4)
+    .map((r) => (r.includes(" ") ? `"${r}"` : r))
+    .join(" OR ");
+
   if (portal === "Naukri") {
     const jobAge = mapNaukriShineAge(params.dateFilterType, window.daysBack);
     return {
       actorId: DEFAULT_ACTORS.Naukri,
       input: {
-        keyword: rolesQuery,
+        keyword: portalRolesQuery,
         location: primaryLocation,
         jobAge: String(jobAge),
         sort: "date",
-        maxResultsPerQuery: jobsLimit,
+        maxResultsPerQuery: PORTAL_OVERSAMPLED_LIMIT,
       },
     };
   }
@@ -403,21 +404,21 @@ function buildActorInputForPortal(
   return {
     actorId: DEFAULT_ACTORS.Shine,
     input: {
-      keyword: rolesQuery,
+      keyword: portalRolesQuery,
       location: primaryLocation,
       jobAge: String(shineAge),
       freshness: String(shineAge),
       sort: "date",
       boards: ["shine"],
-      maxItemsPerBoard: jobsLimit,
+      maxItemsPerBoard: PORTAL_OVERSAMPLED_LIMIT,
       dedupe: true,
     },
   };
 }
 
 /**
- * Extracts date-filtered, role-matched job postings strictly from selected portals
- * via Apify Actors, enforcing 100-lead batch distribution and exact date/role boundaries.
+ * Extracts date-filtered, domain-rotated or role-matched job postings strictly from selected portals
+ * via Apify Actors with oversampled limits so qualifier can yield up to 100 net-new unique companies.
  */
 export async function extractJobsViaApify(
   params: ApifyExtractionParams
@@ -464,12 +465,14 @@ export async function extractJobsViaApify(
     params.customEndDate
   );
 
-  const portalTarget = Math.max(
-    1,
-    Math.ceil(TOTAL_LEADS_PER_RUN / portals.length)
-  );
   const domain = resolveCanonicalDomain(params.industryDomain);
   const customRoleTerms = extractCustomRoleTerms(params.targetRoles, domain);
+  const queryPlan = buildPortalQueries({
+    industryDomain: domain,
+    explicitRoles: customRoleTerms,
+    sampleSize: 8,
+  });
+
   const maxChargeUsd = params.maxChargeUsd ?? 1.0;
   const fallbackLocation = params.locations.join(", ") || "India";
 
@@ -479,8 +482,12 @@ export async function extractJobsViaApify(
         portal,
         params,
         window,
-        portalTarget
+        queryPlan
       );
+      const portalReadLimit =
+        portal === "LinkedIn"
+          ? LINKEDIN_OVERSAMPLED_LIMIT
+          : PORTAL_OVERSAMPLED_LIMIT;
       const startedAt = Date.now();
       try {
         const run = await client.actor(actorId).call(input, {
@@ -515,7 +522,7 @@ export async function extractJobsViaApify(
         }
 
         const { items } = await client.dataset(run.defaultDatasetId).listItems({
-          limit: portalTarget,
+          limit: portalReadLimit,
         });
 
         const normalized: ApifyJobItem[] = [];
@@ -535,6 +542,7 @@ export async function extractJobsViaApify(
           }
 
           if (
+            queryPlan.usedExplicitRoles &&
             !matchesRoleKeywords(
               mapped.jobTitle,
               mapped.descriptionSnippet,
@@ -545,7 +553,6 @@ export async function extractJobsViaApify(
           }
 
           normalized.push(mapped);
-          if (normalized.length >= portalTarget) break;
         }
 
         await recordApiUsage({
@@ -610,7 +617,7 @@ export async function extractJobsViaApify(
   });
 
   return {
-    jobs: jobs.slice(0, TOTAL_LEADS_PER_RUN),
+    jobs: jobs.slice(0, MAX_OVERSAMPLED_JOBS_FOR_QUALIFICATION),
     rawDatasets,
     warnings,
     skippedDueToMissingToken: false,
