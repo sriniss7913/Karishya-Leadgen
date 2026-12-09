@@ -3,10 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { recordActivityLog, recordAppLog } from "@/lib/telemetry";
 import { extractJobsViaApify } from "@/services/apifyService";
 import { qualifyAndPersistJobs } from "@/services/geminiQualifier";
-import {
-  runTier1ContactDiscovery,
-  runTier2ApifyProfileEnrichment,
-} from "@/services/contactEnrichment";
+import { runTier1ContactDiscovery } from "@/services/contactEnrichment";
 
 /**
  * Executes a SearchRun end-to-end (Apollo NEVER runs automatically):
@@ -85,80 +82,48 @@ export async function executeSearchRun(
     let companiesEnriched = 0;
 
     if (totalLeads > 0) {
-      // Stage 2: Tier 1 Free Contact Discovery (45% -> 65%)
+      // Stage 2: Free Local Poster Capture & Website/MX Check (no external Apify/Apollo calls)
       await prisma.searchRun.update({
         where: { id: run.id },
         data: {
           status: SearchRunStatus.ENRICHING_CONTACTS,
-          progressPercent: 45,
+          progressPercent: 55,
           consultanciesFiltered: qualified.consultanciesFiltered,
           companiesUpserted: qualified.companiesUpserted,
-          statusMessage: `Tier 1: Running poster capture, website crawl, HR LinkedIn discovery & MX/SMTP checks for ${totalLeads} company lead(s)...`,
+          statusMessage: `Running poster capture, website crawl & MX checks for ${totalLeads} new lead(s)...`,
         },
       });
 
       for (let i = 0; i < totalLeads; i++) {
         const leadId = touchedLeadIds[i];
         try {
-          await runTier1ContactDiscovery(leadId, run.id);
-        } catch (err) {
-          allWarnings.push(
-            `Tier 1 discovery warning: ${
-              err instanceof Error ? err.message : String(err)
-            }`
-          );
-        }
-
-        const pct = Math.round(45 + ((i + 1) / totalLeads) * 20);
-        await prisma.searchRun.update({
-          where: { id: run.id },
-          data: {
-            progressPercent: pct,
-            statusMessage: `Tier 1 completed ${i + 1}/${totalLeads} companies...`,
-          },
-        });
-      }
-
-      // Stage 3: Automatic Tier 2 Paid Apify Profile Enrichment (65% -> 90%)
-      await prisma.searchRun.update({
-        where: { id: run.id },
-        data: {
-          progressPercent: 65,
-          statusMessage: `Tier 2: Running Apify Profile Enricher ($0.10 cap/lead) on leads missing direct contacts...`,
-        },
-      });
-
-      for (let i = 0; i < totalLeads; i++) {
-        const leadId = touchedLeadIds[i];
-        try {
-          const tier2Res = await runTier2ApifyProfileEnrichment(leadId, run.id);
-          if (tier2Res.hasDirectContact) {
+          const t1 = await runTier1ContactDiscovery(leadId, run.id, {
+            skipExternalApifySearch: true,
+          });
+          if (t1.decisionMakersUpdated > 0) {
             companiesEnriched += 1;
           }
-          if (tier2Res.error && !allWarnings.includes(tier2Res.error)) {
-            allWarnings.push(`${tier2Res.companyName}: ${tier2Res.error}`);
-          }
         } catch (err) {
           allWarnings.push(
-            `Tier 2 Apify profile enrichment warning: ${
+            `Local contact capture warning: ${
               err instanceof Error ? err.message : String(err)
             }`
           );
         }
 
-        const pct = Math.round(65 + ((i + 1) / totalLeads) * 25);
+        const pct = Math.round(55 + ((i + 1) / totalLeads) * 35);
         await prisma.searchRun.update({
           where: { id: run.id },
           data: {
             progressPercent: pct,
             companiesEnriched,
-            statusMessage: `Tier 2 enriched ${i + 1}/${totalLeads} companies (${companiesEnriched} with direct contact)...`,
+            statusMessage: `Processed ${i + 1}/${totalLeads} companies (use Find Contact in drawer for external HR lookup)...`,
           },
         });
       }
     }
 
-    const finalMessage = `Completed (${run.industryDomain}): ${apifyResult.jobs.length} signals, ${qualified.companiesUpserted} new companies (${qualified.duplicatesSkipped} duplicate jobs skipped), ${companiesEnriched}/${totalLeads} with direct contacts via Apify Tiers 1-2, ${qualified.consultanciesFiltered} consultancies filtered.`;
+    const finalMessage = `Completed (${run.industryDomain}): ${apifyResult.jobs.length} signals, ${qualified.companiesUpserted} new companies (${qualified.duplicatesSkipped} duplicate jobs skipped), ${companiesEnriched}/${totalLeads} matched locally, ${qualified.consultanciesFiltered} consultancies filtered.`;
 
     // Stage 4: Complete (100%)
     await prisma.searchRun.update({

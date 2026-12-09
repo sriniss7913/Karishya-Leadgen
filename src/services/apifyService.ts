@@ -271,45 +271,52 @@ function buildActorInputForPortal(
     )
       ? params.targetRoles
       : domainKeywords;
+  const combinedQuery = searchTerms
+    .slice(0, 3)
+    .map((t) => (t.includes(" ") ? `"${t}"` : t))
+    .join(" OR ");
   const rolesQuery = searchTerms.join(" OR ");
-  const primaryLocation = params.locations[0] || "India";
+  const cappedLocations = (
+    params.locations.length > 0 ? params.locations : ["India"]
+  ).slice(0, 3);
+  const perUrlLimit = Math.max(
+    5,
+    Math.ceil(jobsLimit / cappedLocations.length)
+  );
+  const primaryLocation = cappedLocations[0] || "India";
 
   if (portal === "LinkedIn") {
     const fTpr = mapLinkedInFpr(params.dateFilterType, window.daysBack);
-    const urls = searchTerms.flatMap((term) =>
-      params.locations.map(
-        (loc) =>
-          `https://www.linkedin.com/jobs/search/?keywords=${encodeURIComponent(
-            term
-          )}&location=${encodeURIComponent(loc)}&f_TPR=${fTpr}`
-      )
+    const urls = cappedLocations.map(
+      (loc) =>
+        `https://www.linkedin.com/jobs/search/?keywords=${encodeURIComponent(
+          combinedQuery
+        )}&location=${encodeURIComponent(loc)}&f_TPR=${fTpr}`
     );
     return {
       actorId: DEFAULT_ACTORS.LinkedIn,
       input: {
         urls,
-        limitPerSource: jobsLimit,
-        scrapeCompany: true,
+        limitPerSource: perUrlLimit,
+        scrapeCompany: false,
       },
     };
   }
 
   if (portal === "Indeed") {
     const fromAge = mapIndeedFromAge(params.dateFilterType, window.daysBack);
-    const startUrls = searchTerms.flatMap((term) =>
-      params.locations.map((loc) => ({
-        url: `https://in.indeed.com/jobs?q=${encodeURIComponent(
-          term
-        )}&l=${encodeURIComponent(loc)}&fromage=${fromAge}&sort=date`,
-      }))
-    );
+    const startUrls = cappedLocations.map((loc) => ({
+      url: `https://in.indeed.com/jobs?q=${encodeURIComponent(
+        combinedQuery
+      )}&l=${encodeURIComponent(loc)}&fromage=${fromAge}&sort=date`,
+    }));
     return {
       actorId: DEFAULT_ACTORS.Indeed,
       input: {
         startUrls,
         country: "IN",
-        maxItemsPerSearch: jobsLimit,
-        parseCompanyDetails: true,
+        maxItemsPerSearch: perUrlLimit,
+        parseCompanyDetails: false,
         saveOnlyUniqueItems: true,
       },
     };
@@ -380,6 +387,9 @@ export async function extractJobsViaApify(
       try {
         const run = await client.actor(actorId).call(input, {
           maxTotalChargeUsd: maxChargeUsd,
+          timeout: 120,
+          waitSecs: 130,
+          log: null,
         });
 
         const costUsd =

@@ -406,7 +406,8 @@ function extractProfileContactFields(raw: Record<string, unknown>): {
  */
 export async function runTier1ContactDiscovery(
   companyLeadId: string,
-  searchRunId?: string
+  searchRunId?: string,
+  options?: { skipExternalApifySearch?: boolean }
 ): Promise<{ decisionMakersUpdated: number; leadScore: number }> {
   const lead = await prisma.companyLead.findUnique({
     where: { id: companyLeadId },
@@ -533,7 +534,7 @@ export async function runTier1ContactDiscovery(
   ).length;
   const apifyToken = process.env.APIFY_API_TOKEN?.trim();
 
-  if (apifyToken && linkedinCount < 2) {
+  if (!options?.skipExternalApifySearch && apifyToken && linkedinCount < 2) {
     const client = new ApifyClient({ token: apifyToken });
     const query = `site:linkedin.com/in ("HR" OR "Talent Acquisition" OR "Recruiter" OR "Founder") "${lead.companyName}"`;
     const startedAt = Date.now();
@@ -544,7 +545,7 @@ export async function runTier1ContactDiscovery(
           maxPagesPerQuery: 1,
           resultsPerPage: 5,
         },
-        { maxTotalChargeUsd: 0.03 }
+        { maxTotalChargeUsd: 0.03, timeout: 60, waitSecs: 70, log: null }
       );
 
       const costUsd =
@@ -786,7 +787,7 @@ export async function runTier2ApifyProfileEnrichment(
       {
         profileUrls: linkedinUrls,
       },
-      { maxTotalChargeUsd: 0.1 }
+      { maxTotalChargeUsd: 0.1, timeout: 60, waitSecs: 70, log: null }
     );
 
     const costUsd =
