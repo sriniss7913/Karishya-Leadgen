@@ -1,6 +1,7 @@
 import { Queue } from "bullmq";
 import { getRedisConnection } from "@/lib/redis";
 import { executeSearchRun } from "@/services/pipelineRunner";
+import { appendRunLog } from "@/services/runLogger";
 
 export const PIPELINE_QUEUE_NAME = "lead-discovery-pipeline";
 
@@ -50,13 +51,41 @@ export async function enqueueSearchRun(
       ]);
     }
     const queue = getPipelineQueue();
+    const workers = await queue.getWorkers().catch(() => []);
+    if (!workers || workers.length === 0) {
+      await appendRunLog(searchRunId, {
+        level: "WARN",
+        source: "DB_SAVE",
+        message:
+          "No active BullMQ worker connected to Redis; executing pipeline inline asynchronously.",
+      });
+      setImmediate(() => {
+        void executeSearchRun(searchRunId, model).catch((runErr) => {
+          console.error("[InProcessFallback] SearchRun failed:", runErr);
+        });
+      });
+      return { queuedVia: "in_process" };
+    }
+
     await queue.add("run-discovery", { searchRunId, model }, { jobId: searchRunId });
+    await appendRunLog(searchRunId, {
+      level: "INFO",
+      source: "DB_SAVE",
+      message: `Enqueued SearchRun to BullMQ worker (${workers.length} active worker(s)).`,
+    });
     return { queuedVia: "bullmq" };
   } catch (err) {
     console.warn(
       "[Queue] Redis/BullMQ unavailable, falling back to async in-process execution:",
       err instanceof Error ? err.message : err
     );
+    await appendRunLog(searchRunId, {
+      level: "WARN",
+      source: "DB_SAVE",
+      message: `Redis/BullMQ unavailable (${
+        err instanceof Error ? err.message : String(err)
+      }); running pipeline inline asynchronously.`,
+    });
     setImmediate(() => {
       void executeSearchRun(searchRunId, model).catch((runErr) => {
         console.error("[InProcessFallback] SearchRun failed:", runErr);

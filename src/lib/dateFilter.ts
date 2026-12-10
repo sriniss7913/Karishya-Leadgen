@@ -78,6 +78,12 @@ function parseRelativeText(text: string): Date | null {
   ) {
     return new Date(now);
   }
+  if (rel.includes("few minutes")) {
+    return new Date(now - 5 * 60 * 1000);
+  }
+  if (rel.includes("few hours")) {
+    return new Date(now - 3 * 60 * 60 * 1000);
+  }
   if (rel.includes("yesterday") || /\ba\s+day\s+ago\b/.test(rel)) {
     return new Date(now - 24 * 60 * 60 * 1000);
   }

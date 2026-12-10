@@ -11,14 +11,16 @@ import {
   resolveCanonicalDomain,
 } from "@/lib/industryDomains";
 import { GEMINI_FAST_MODEL } from "@/services/geminiService";
-import { resolveGeminiModel } from "@/lib/utils";
+import { resolveGeminiModel, formatInrFromUsd } from "@/lib/utils";
 import { recordActivityLog, recordApiUsage, recordAppLog } from "@/lib/telemetry";
+import { appendRunLog } from "@/services/runLogger";
 import type { ApifyJobItem } from "@/services/apifyService";
 
 export interface QualifiedCompanyBatchResult {
   touchedLeadIds: string[];
   consultanciesFiltered: number;
   blacklistedSkipped: number;
+  directCompaniesCount: number;
   companiesUpserted: number;
   duplicatesSkipped: number;
   warnings: string[];
@@ -98,11 +100,17 @@ export async function qualifyAndPersistJobs(params: {
 }): Promise<QualifiedCompanyBatchResult> {
   const warnings: string[] = [];
   if (params.jobs.length === 0) {
+    await appendRunLog(params.searchRunId, {
+      level: "WARN",
+      source: "FILTER",
+      message: "No jobs passed date/role normalization — skipping AI qualification & DB save.",
+    });
     return {
       touchedLeadIds: [],
       consultanciesFiltered: 0,
       blacklistedSkipped: 0,
       companiesUpserted: 0,
+      directCompaniesCount: 0,
       duplicatesSkipped: 0,
       warnings,
     };
@@ -133,11 +141,18 @@ export async function qualifyAndPersistJobs(params: {
   }
 
   if (freshJobs.length === 0) {
+    await appendRunLog(params.searchRunId, {
+      level: "INFO",
+      source: "FILTER",
+      message: `Dropped ${duplicatesSkipped} duplicate job URL(s) already in DB; 0 fresh postings left to process.`,
+      meta: { duplicatesSkipped },
+    });
     return {
       touchedLeadIds: [],
       consultanciesFiltered: 0,
       blacklistedSkipped: 0,
       companiesUpserted: 0,
+      directCompaniesCount: 0,
       duplicatesSkipped,
       warnings,
     };
@@ -232,15 +247,35 @@ export async function qualifyAndPersistJobs(params: {
   }
 
   if (grouped.size === 0) {
+    await appendRunLog(params.searchRunId, {
+      level: "INFO",
+      source: "FILTER",
+      message: `All candidate companies skipped (${duplicatesSkipped} duplicate job(s), ${blacklistedSkipped} blacklisted company/companies).`,
+      meta: { duplicatesSkipped, blacklistedSkipped },
+    });
     return {
       touchedLeadIds: [],
       consultanciesFiltered: 0,
       blacklistedSkipped,
       companiesUpserted: 0,
+      directCompaniesCount: 0,
       duplicatesSkipped,
       warnings,
     };
   }
+
+  await appendRunLog(params.searchRunId, {
+    level: "INFO",
+    source: "FILTER",
+    message: `Deduplicated ${freshJobs.length} fresh job(s) into ${grouped.size} candidate company group(s) (${newCompaniesToClassify.size} net-new to classify, ${duplicatesSkipped} duplicates skipped, ${blacklistedSkipped} blacklisted).`,
+    meta: {
+      freshJobsCount: freshJobs.length,
+      candidateCompaniesCount: grouped.size,
+      newCompaniesToClassify: newCompaniesToClassify.size,
+      duplicatesSkipped,
+      blacklistedSkipped,
+    },
+  });
 
   // 4. Lightweight AI classification ONLY for genuinely NEW companies
   const aiQualifications = new Map<string, RawCompanyQualification>();
@@ -327,6 +362,18 @@ ${JSON.stringify(summaryPayload, null, 2)}`;
                 aiQualifications.set(item.normalizedName, item);
               }
             }
+            await appendRunLog(params.searchRunId, {
+              level: "INFO",
+              source: "FILTER",
+              message: `Gemini (${activeModel}) classified ${batch.length} new company/companies in ${Date.now() - startedAt}ms (${totalTokens} tokens).`,
+              meta: {
+                model: activeModel,
+                batchCount: batch.length,
+                tokensSent,
+                tokensReceived,
+                totalTokens,
+              },
+            });
           } catch (batchErr) {
             const msg =
               batchErr instanceof Error ? batchErr.message : String(batchErr);
@@ -340,6 +387,12 @@ ${JSON.stringify(summaryPayload, null, 2)}`;
               errorMessage: msg,
               searchRunId: params.searchRunId,
               userId: params.triggeredByUserId ?? null,
+            });
+            await appendRunLog(params.searchRunId, {
+              level: "ERROR",
+              source: "FILTER",
+              message: `Gemini (${activeModel}) classification failed: ${msg}`,
+              meta: { model: activeModel, batchCount: batch.length, error: msg },
             });
             throw batchErr;
           }
@@ -363,6 +416,7 @@ ${JSON.stringify(summaryPayload, null, 2)}`;
 
   let consultanciesFiltered = 0;
   let companiesUpserted = 0;
+  let directCompaniesCount = 0;
   const touchedLeadIds: string[] = [];
   const MAX_NET_NEW_COMPANIES_PER_RUN = 100;
 
@@ -382,6 +436,8 @@ ${JSON.stringify(summaryPayload, null, 2)}`;
       consultanciesFiltered += 1;
       continue;
     }
+
+    directCompaniesCount += 1;
 
     const website = aiInfo?.website || group.website || existing?.website || null;
     const domain =
@@ -560,11 +616,27 @@ ${JSON.stringify(summaryPayload, null, 2)}`;
     touchedLeadIds.push(companyLeadId);
   }
 
+  await appendRunLog(params.searchRunId, {
+    level: "SUCCESS",
+    source: "DB_SAVE",
+    message: `Persisted ${companiesUpserted} net-new direct company lead(s) (${touchedLeadIds.length} total touched); dropped ${consultanciesFiltered} consultancy/staffing agency(ies) and ${duplicatesSkipped} duplicate(s).`,
+    meta: {
+      companiesUpserted,
+      directCompaniesCount,
+      touchedLeadCount: touchedLeadIds.length,
+      consultanciesFiltered,
+      blacklistedSkipped,
+      duplicatesSkipped,
+      capLimit: MAX_NET_NEW_COMPANIES_PER_RUN,
+    },
+  });
+
   return {
     touchedLeadIds,
     consultanciesFiltered,
     blacklistedSkipped,
     companiesUpserted,
+    directCompaniesCount,
     duplicatesSkipped,
     warnings,
   };

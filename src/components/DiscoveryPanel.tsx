@@ -7,14 +7,17 @@ import {
   Calendar,
   CheckCircle2,
   Clock,
+  History,
   IndianRupee,
   Loader2,
   Radar,
   RefreshCw,
   ShieldCheck,
   Sparkles,
+  Terminal,
 } from "lucide-react";
 import { ChipInput } from "@/components/ChipInput";
+import { ExecutionLogsDrawer } from "@/components/ExecutionLogsDrawer";
 import { useDiscoveryProgress } from "@/components/DiscoveryProgressContext";
 import type {
   DateFilterType,
@@ -105,6 +108,13 @@ export function DiscoveryPanel({
   const [customStartDate, setCustomStartDate] = useState<string>("");
   const [customEndDate, setCustomEndDate] = useState<string>("");
   const [isCachedHit, setIsCachedHit] = useState(false);
+  const [logsDrawerOpen, setLogsDrawerOpen] = useState(false);
+  const [viewedRunId, setViewedRunId] = useState<string | null>(null);
+
+  const openLogsForRun = (targetRunId?: string | null) => {
+    setViewedRunId(targetRunId ?? activeRun?.id ?? null);
+    setLogsDrawerOpen(true);
+  };
 
   const logContainerRef = useRef<HTMLDivElement | null>(null);
 
@@ -264,6 +274,16 @@ export function DiscoveryPanel({
             </span>
             <span className="text-[11px] text-slate-400">(5/run)</span>
           </div>
+
+          <button
+            type="button"
+            onClick={() => openLogsForRun(activeRun?.id)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 shadow-sm transition"
+            title="Inspect Run History & Live Execution Logs"
+          >
+            <History className="h-3.5 w-3.5 text-slate-500" />
+            Run Logs
+          </button>
 
           <button
             type="button"
@@ -491,6 +511,16 @@ export function DiscoveryPanel({
                 <span className="font-semibold text-indigo-700">
                   {errorMsg ? "Failed" : `${progressPercent}%`}
                 </span>
+                {activeRun && (
+                  <button
+                    type="button"
+                    onClick={() => openLogsForRun(activeRun.id)}
+                    className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 font-sans text-[11px] font-semibold text-slate-700 hover:bg-slate-100 shadow-xs transition"
+                  >
+                    <Terminal className="h-3 w-3 text-indigo-600" />
+                    View Live Logs
+                  </button>
+                )}
               </div>
             </div>
 
@@ -595,6 +625,14 @@ export function DiscoveryPanel({
           )}
         </div>
       )}
+
+      <ExecutionLogsDrawer
+        isOpen={logsDrawerOpen}
+        runId={viewedRunId}
+        initialRun={activeRun && viewedRunId === activeRun.id ? activeRun : null}
+        onClose={() => setLogsDrawerOpen(false)}
+        onSelectRunId={(id) => setViewedRunId(id)}
+      />
     </section>
   );
 }

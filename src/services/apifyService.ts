@@ -10,9 +10,10 @@ import {
   buildPortalQueries,
   type PortalQueryPlan,
 } from "@/config/domainRoleExpansions";
-import { PORTAL_OPTIONS } from "@/lib/utils";
+import { PORTAL_OPTIONS, formatInrFromUsd } from "@/lib/utils";
 import { recordApiUsage, recordAppLog } from "@/lib/telemetry";
 import { resolveCanonicalDomain } from "@/lib/industryDomains";
+import { appendRunLog } from "@/services/runLogger";
 
 const MAX_OVERSAMPLED_JOBS_FOR_QUALIFICATION = 250;
 const LINKEDIN_OVERSAMPLED_LIMIT = 150;
@@ -55,7 +56,11 @@ export interface ApifyExtractionResult {
   rawDatasets: Array<{ portal: string; items: unknown[] }>;
   warnings: string[];
   skippedDueToMissingToken: boolean;
+  rawScrapedCount: number;
+  validNormalizedCount: number;
   filteredOutByDate: number;
+  filteredOutByRole: number;
+  totalCostUsd: number;
 }
 
 const DEFAULT_ACTORS = {
@@ -162,7 +167,26 @@ function pickStr(obj: Record<string, unknown>, ...keys: string[]): string | null
   return null;
 }
 
-function normalizeApifyRecord(
+function extractNaukriPlaceholder(
+  placeholders: unknown,
+  targetType: string
+): string | null {
+  if (!Array.isArray(placeholders)) return null;
+  for (const entry of placeholders) {
+    if (
+      entry &&
+      typeof entry === "object" &&
+      (entry as { type?: unknown }).type === targetType &&
+      typeof (entry as { label?: unknown }).label === "string"
+    ) {
+      const label = ((entry as { label: string }).label).trim();
+      if (label) return label;
+    }
+  }
+  return null;
+}
+
+export function normalizeApifyRecord(
   raw: Record<string, unknown>,
   portal: string,
   fallbackLocation: string
@@ -176,15 +200,28 @@ function normalizeApifyRecord(
     "organizationName"
   );
   const jobTitle = pickStr(raw, "title", "jobTitle", "positionName", "role");
-  const jobUrl = pickStr(raw, "url", "jobUrl", "link", "applyUrl", "jobLink");
+
+  let jobUrl: string | null = null;
+  const jdUrlRaw = typeof raw.jdURL === "string" ? raw.jdURL.trim() : "";
+  if (jdUrlRaw) {
+    jobUrl = jdUrlRaw.startsWith("http")
+      ? jdUrlRaw
+      : `https://www.naukri.com${jdUrlRaw.startsWith("/") ? "" : "/"}${jdUrlRaw}`;
+  } else {
+    jobUrl = pickStr(raw, "jobUrl", "url", "link", "applyUrl", "jobLink");
+  }
 
   if (!companyName || !jobTitle || !jobUrl) return null;
 
+  const placeholderLoc = extractNaukriPlaceholder(raw.placeholders, "location");
   const location =
     pickStr(raw, "location", "formattedLocation", "city", "jobLocation") ||
+    placeholderLoc ||
     fallbackLocation;
 
+  // Prefer createdDate (Naukri epoch ms) when present, then generic date timestamps
   const rawDateVal =
+    (raw.createdDate as string | number | undefined) ??
     (raw.postedAt as string | number | undefined) ??
     (raw.publishedAt as string | number | undefined) ??
     (raw.datePosted as string | number | undefined) ??
@@ -193,7 +230,6 @@ function normalizeApifyRecord(
     (raw.postedDate as string | number | undefined) ??
     (raw.postDate as string | number | undefined) ??
     (raw.publishedDate as string | number | undefined) ??
-    (raw.createdDate as string | number | undefined) ??
     (raw.date_posted as string | number | undefined) ??
     (raw.posted_at as string | number | undefined) ??
     (raw.timestamp as string | number | undefined) ??
@@ -201,6 +237,7 @@ function normalizeApifyRecord(
 
   const postedTimeframe = pickStr(
     raw,
+    "footerPlaceholderLabel",
     "postedTime",
     "postedAgo",
     "postedTimeAgo",
@@ -218,15 +255,27 @@ function normalizeApifyRecord(
 
   const postedAt = parsePostedDate(rawDateVal, postedTimeframe);
 
-  const salaryText = pickStr(raw, "salary", "salaryText", "compensation", "ctc");
-  const jobPosterName = pickStr(
-    raw,
-    "posterFullName",
-    "jobPosterName",
-    "posterName",
-    "recruiterName",
-    "hiringManagerName"
-  );
+  const salaryText =
+    pickStr(raw, "salary", "salaryText", "compensation", "ctc") ||
+    extractNaukriPlaceholder(raw.placeholders, "salary");
+
+  const venueObj =
+    raw.venue && typeof raw.venue === "object"
+      ? (raw.venue as Record<string, unknown>)
+      : null;
+
+  const jobPosterName =
+    pickStr(
+      raw,
+      "contactName",
+      "posterFullName",
+      "jobPosterName",
+      "posterName",
+      "recruiterName",
+      "hiringManagerName"
+    ) ||
+    (venueObj ? pickStr(venueObj, "contactName", "name") : null);
+
   const jobPosterProfileUrl = pickStr(
     raw,
     "posterProfileUrl",
@@ -243,7 +292,20 @@ function normalizeApifyRecord(
     "linkedinCompanyUrl"
   );
 
-  const desc = pickStr(raw, "descriptionText", "description", "snippet");
+  const skillsText = Array.isArray(raw.tagsAndSkills)
+    ? raw.tagsAndSkills
+        .filter((s): s is string => typeof s === "string" && s.trim().length > 0)
+        .join(", ")
+    : typeof raw.tagsAndSkills === "string"
+    ? raw.tagsAndSkills.trim()
+    : "";
+
+  const baseDesc =
+    pickStr(raw, "jobDescription", "descriptionText", "description", "snippet") ||
+    "";
+  const desc = [baseDesc, skillsText ? `Skills: ${skillsText}` : ""]
+    .filter(Boolean)
+    .join(" | ");
 
   let posterEmail = pickStr(
     raw,
@@ -260,16 +322,19 @@ function normalizeApifyRecord(
     }
   }
 
-  let posterPhone = pickStr(
-    raw,
-    "recruiterPhone",
-    "contactPhone",
-    "hrPhone",
-    "whatsapp",
-    "whatsappNumber",
-    "phone",
-    "phoneNumber"
-  );
+  let posterPhone =
+    pickStr(
+      raw,
+      "contactPhone",
+      "recruiterPhone",
+      "hrPhone",
+      "whatsapp",
+      "whatsappNumber",
+      "phone",
+      "phoneNumber"
+    ) ||
+    (venueObj ? pickStr(venueObj, "contactPhone", "phone", "mobile") : null);
+
   if (!posterPhone && desc) {
     const phoneMatch = desc.match(/(?:\+91[\s-]?)?[6-9]\d{4}[\s-]?\d{5}/);
     if (phoneMatch) {
@@ -425,6 +490,11 @@ export async function extractJobsViaApify(
 ): Promise<ApifyExtractionResult> {
   const token = process.env.APIFY_API_TOKEN?.trim();
   if (!token) {
+    await appendRunLog(params.searchRunId, {
+      level: "WARN",
+      source: "APIFY",
+      message: "APIFY_API_TOKEN is not configured; skipping Apify portal extraction.",
+    });
     return {
       jobs: [],
       rawDatasets: [],
@@ -432,7 +502,11 @@ export async function extractJobsViaApify(
         "APIFY_API_TOKEN is not configured. Skipping Apify multi-portal scraping.",
       ],
       skippedDueToMissingToken: true,
+      rawScrapedCount: 0,
+      validNormalizedCount: 0,
       filteredOutByDate: 0,
+      filteredOutByRole: 0,
+      totalCostUsd: 0,
     };
   }
 
@@ -449,12 +523,21 @@ export async function extractJobsViaApify(
 
   // Strict platform isolation: never run unrequested platforms
   if (portals.length === 0) {
+    await appendRunLog(params.searchRunId, {
+      level: "WARN",
+      source: "FILTER",
+      message: "No valid job portals selected; skipping Apify extraction.",
+    });
     return {
       jobs: [],
       rawDatasets: [],
       warnings: ["No valid job portals selected; skipping Apify extraction."],
       skippedDueToMissingToken: false,
+      rawScrapedCount: 0,
+      validNormalizedCount: 0,
       filteredOutByDate: 0,
+      filteredOutByRole: 0,
+      totalCostUsd: 0,
     };
   }
 
@@ -473,6 +556,24 @@ export async function extractJobsViaApify(
     sampleSize: 8,
   });
 
+  await appendRunLog(params.searchRunId, {
+    level: "INFO",
+    source: "FILTER",
+    message: `Query plan prepared for ${domain} across ${portals.join(", ")} (${
+      queryPlan.usedExplicitRoles ? "explicit roles" : "smart 8-role rotation"
+    }).`,
+    meta: {
+      domain,
+      portals,
+      locations: params.locations,
+      dateFilterType: params.dateFilterType,
+      windowStart: window.startDate.toISOString(),
+      windowEnd: window.endDate.toISOString(),
+      sampledRoles: queryPlan.individualRoles,
+      linkedinBooleanQueries: queryPlan.linkedinBooleanQueries,
+    },
+  });
+
   const maxChargeUsd = params.maxChargeUsd ?? 1.0;
   const fallbackLocation = params.locations.join(", ") || "India";
 
@@ -489,6 +590,21 @@ export async function extractJobsViaApify(
           ? LINKEDIN_OVERSAMPLED_LIMIT
           : PORTAL_OVERSAMPLED_LIMIT;
       const startedAt = Date.now();
+
+      await appendRunLog(params.searchRunId, {
+        level: "INFO",
+        source: "APIFY",
+        message: `Starting ${portal} Apify actor (${actorId}) for ${fallbackLocation} (${params.dateFilterType}, limit=${portalReadLimit}).`,
+        meta: {
+          portal,
+          actorId,
+          location: fallbackLocation,
+          timeframe: params.dateFilterType,
+          limit: portalReadLimit,
+          input,
+        },
+      });
+
       try {
         const run = await client.actor(actorId).call(input, {
           maxTotalChargeUsd: maxChargeUsd,
@@ -501,23 +617,37 @@ export async function extractJobsViaApify(
           typeof (run as { usageTotalUsd?: unknown })?.usageTotalUsd === "number"
             ? ((run as { usageTotalUsd: number }).usageTotalUsd)
             : 0;
+        const apifyRunId = (run as { id?: string })?.id ?? "unknown";
+        const durationMs = Date.now() - startedAt;
 
         if (!run?.defaultDatasetId) {
-          await recordApiUsage({
-            provider: "apify",
-            operation: `actor:${portal}`,
-            modelOrActor: actorId,
-            status: "SUCCESS",
-            costUsd,
-            unitsCount: 0,
-            durationMs: Date.now() - startedAt,
-            searchRunId: params.searchRunId,
-          });
+          await Promise.all([
+            recordApiUsage({
+              provider: "apify",
+              operation: `actor:${portal}`,
+              modelOrActor: actorId,
+              status: "SUCCESS",
+              costUsd,
+              unitsCount: 0,
+              durationMs,
+              searchRunId: params.searchRunId,
+            }),
+            appendRunLog(params.searchRunId, {
+              level: "WARN",
+              source: "APIFY",
+              message: `${portal} actor completed (runId=${apifyRunId}) with no dataset in ${durationMs}ms (${formatInrFromUsd(costUsd)}).`,
+              meta: { portal, actorId, runId: apifyRunId, durationMs, costInr: formatInrFromUsd(costUsd) },
+            }),
+          ]);
           return {
             portal,
             rawItems: [] as unknown[],
             items: [] as ApifyJobItem[],
-            filteredCount: 0,
+            rawCount: 0,
+            validSchemaCount: 0,
+            filteredByDateCount: 0,
+            filteredByRoleCount: 0,
+            costUsd,
           };
         }
 
@@ -525,8 +655,24 @@ export async function extractJobsViaApify(
           limit: portalReadLimit,
         });
 
+        await appendRunLog(params.searchRunId, {
+          level: "SUCCESS",
+          source: "APIFY",
+          message: `${portal} completed (runId=${apifyRunId}, status=200 OK): ${items.length} raw record(s) in ${durationMs}ms (${formatInrFromUsd(costUsd)}).`,
+          meta: {
+            portal,
+            actorId,
+            runId: apifyRunId,
+            rawCount: items.length,
+            durationMs,
+            costInr: formatInrFromUsd(costUsd),
+          },
+        });
+
         const normalized: ApifyJobItem[] = [];
-        let filteredCount = 0;
+        let validSchemaCount = 0;
+        let filteredByDateCount = 0;
+        let filteredByRoleCount = 0;
 
         for (const rawItem of items) {
           const mapped = normalizeApifyRecord(
@@ -535,9 +681,10 @@ export async function extractJobsViaApify(
             fallbackLocation
           );
           if (!mapped) continue;
+          validSchemaCount += 1;
 
           if (!isWithinDateWindow(mapped.postedAt, window)) {
-            filteredCount += 1;
+            filteredByDateCount += 1;
             continue;
           }
 
@@ -549,10 +696,45 @@ export async function extractJobsViaApify(
               customRoleTerms
             )
           ) {
+            filteredByRoleCount += 1;
             continue;
           }
 
           normalized.push(mapped);
+        }
+
+        if (items.length > 0 && validSchemaCount === 0) {
+          const sampleRaw = items[0] as Record<string, unknown>;
+          await appendRunLog(params.searchRunId, {
+            level: "WARN",
+            source: "NORMALIZER",
+            message: `${portal} returned ${items.length} raw items but 0 matched unified job schema (missing title/company/url).`,
+            meta: {
+              portal,
+              sampleKeys: sampleRaw && typeof sampleRaw === "object" ? Object.keys(sampleRaw) : [],
+              sampleSnippet: JSON.stringify(sampleRaw).slice(0, 400),
+            },
+          });
+        } else {
+          await appendRunLog(params.searchRunId, {
+            level: normalized.length > 0 ? "INFO" : "WARN",
+            source: "NORMALIZER",
+            message: `${portal} funnel: Raw=${items.length} -> ValidSchema=${validSchemaCount} -> InDateWindow=${
+              validSchemaCount - filteredByDateCount
+            } -> PassedRoleFilter=${normalized.length}${
+              filteredByDateCount > 0
+                ? ` (dropped ${filteredByDateCount} outside ${params.dateFilterType})`
+                : ""
+            }.`,
+            meta: {
+              portal,
+              raw: items.length,
+              validSchema: validSchemaCount,
+              droppedByDate: filteredByDateCount,
+              droppedByRole: filteredByRoleCount,
+              kept: normalized.length,
+            },
+          });
         }
 
         await recordApiUsage({
@@ -562,7 +744,7 @@ export async function extractJobsViaApify(
           status: "SUCCESS",
           costUsd,
           unitsCount: items.length,
-          durationMs: Date.now() - startedAt,
+          durationMs,
           searchRunId: params.searchRunId,
         });
 
@@ -570,29 +752,48 @@ export async function extractJobsViaApify(
           portal,
           rawItems: items as unknown[],
           items: normalized,
-          filteredCount,
+          rawCount: items.length,
+          validSchemaCount,
+          filteredByDateCount,
+          filteredByRoleCount,
+          costUsd,
         };
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        await recordApiUsage({
-          provider: "apify",
-          operation: `actor:${portal}`,
-          modelOrActor: actorId,
-          status: "ERROR",
-          durationMs: Date.now() - startedAt,
-          errorMessage: msg,
-          searchRunId: params.searchRunId,
-        });
-        await recordAppLog({
-          level: "ERROR",
-          source: "apify",
-          message: `${portal} Apify actor (${actorId}) failed: ${msg}`,
-          metadata: {
+        const httpStatus =
+          (err as { statusCode?: number; status?: number })?.statusCode ??
+          (err as { status?: number })?.status ??
+          null;
+        await Promise.all([
+          recordApiUsage({
+            provider: "apify",
+            operation: `actor:${portal}`,
+            modelOrActor: actorId,
+            status: "ERROR",
+            durationMs: Date.now() - startedAt,
+            errorMessage: msg,
             searchRunId: params.searchRunId,
-            portal,
-            actorId,
-          },
-        });
+          }),
+          recordAppLog({
+            level: "ERROR",
+            source: "apify",
+            message: `${portal} Apify actor (${actorId}) failed: ${msg}`,
+            metadata: {
+              searchRunId: params.searchRunId,
+              portal,
+              actorId,
+              httpStatus,
+            },
+          }),
+          appendRunLog(params.searchRunId, {
+            level: "ERROR",
+            source: "APIFY",
+            message: `${portal} Apify actor (${actorId}) failed${
+              httpStatus ? ` (HTTP ${httpStatus})` : ""
+            }: ${msg}`,
+            meta: { portal, actorId, httpStatus, durationMs: Date.now() - startedAt },
+          }),
+        ]);
         throw err;
       }
     })
@@ -601,14 +802,22 @@ export async function extractJobsViaApify(
   const jobs: ApifyJobItem[] = [];
   const rawDatasets: Array<{ portal: string; items: unknown[] }> = [];
   const warnings: string[] = [];
+  let rawScrapedCount = 0;
+  let validNormalizedCount = 0;
   let filteredOutByDate = 0;
+  let filteredOutByRole = 0;
+  let totalCostUsd = 0;
 
   portalResults.forEach((res, idx) => {
     const portalName = portals[idx];
     if (res.status === "fulfilled") {
       jobs.push(...res.value.items);
       rawDatasets.push({ portal: portalName, items: res.value.rawItems });
-      filteredOutByDate += res.value.filteredCount;
+      rawScrapedCount += res.value.rawCount;
+      validNormalizedCount += res.value.validSchemaCount;
+      filteredOutByDate += res.value.filteredByDateCount;
+      filteredOutByRole += res.value.filteredByRoleCount;
+      totalCostUsd += res.value.costUsd;
     } else {
       const reason =
         res.reason instanceof Error ? res.reason.message : String(res.reason);
@@ -621,6 +830,10 @@ export async function extractJobsViaApify(
     rawDatasets,
     warnings,
     skippedDueToMissingToken: false,
+    rawScrapedCount,
+    validNormalizedCount,
     filteredOutByDate,
+    filteredOutByRole,
+    totalCostUsd,
   };
 }

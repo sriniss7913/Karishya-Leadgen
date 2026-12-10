@@ -3,6 +3,7 @@ import { getRedisConnection } from "@/lib/redis";
 import { PIPELINE_QUEUE_NAME, type PipelineJobData } from "@/lib/queue";
 import { recordAppLog } from "@/lib/telemetry";
 import { executeSearchRun } from "@/services/pipelineRunner";
+import { appendRunLog } from "@/services/runLogger";
 
 console.log("[Worker] Starting Karishya BullMQ Lead Pipeline Worker...");
 
@@ -25,6 +26,14 @@ const worker = new Worker<PipelineJobData>(
 
 worker.on("failed", (job, err) => {
   const msg = err instanceof Error ? err.message : String(err);
+  if (job?.data?.searchRunId) {
+    void appendRunLog(job.data.searchRunId, {
+      level: "ERROR",
+      source: "DB_SAVE",
+      message: `BullMQ worker job ${job.id ?? "unknown"} failed: ${msg}`,
+      meta: { jobId: job.id },
+    });
+  }
   void recordAppLog({
     level: "ERROR",
     source: "worker",

@@ -9,6 +9,8 @@ import {
   runTier2ApifyProfileEnrichment,
 } from "@/services/contactEnrichment";
 import { uploadBufferToS3 } from "@/services/s3StorageService";
+import { appendRunLog } from "@/services/runLogger";
+import { formatInrFromUsd } from "@/lib/utils";
 
 /**
  * Executes a SearchRun end-to-end (Apollo NEVER runs automatically):
@@ -40,6 +42,21 @@ export async function executeSearchRun(
         status: SearchRunStatus.SCRAPING_PORTALS,
         progressPercent: 10,
         statusMessage: `Extracting ${run.portals.join(", ")} job postings via Apify (${run.dateFilterType.replace(/_/g, " ")})...`,
+      },
+    });
+
+    await appendRunLog(run.id, {
+      level: "INFO",
+      source: "APIFY",
+      message: `Starting SearchRun (${run.industryDomain}) across ${run.portals.join(", ")} for [${run.locations.join(", ")}] (${run.dateFilterType.replace(/_/g, " ")}).`,
+      meta: {
+        industryDomain: run.industryDomain,
+        portals: run.portals,
+        locations: run.locations,
+        targetRoles: run.targetRoles,
+        dateFilterType: run.dateFilterType,
+        jobsPerPortal: run.jobsPerPortal,
+        maxChargeUsd: run.maxChargeUsd,
       },
     });
 
@@ -84,6 +101,12 @@ export async function executeSearchRun(
         });
         if (!archived.skipped) {
           s3ArchiveKey = archived.key;
+          await appendRunLog(run.id, {
+            level: "INFO",
+            source: "DB_SAVE",
+            message: `Archived raw Apify scrape dataset to S3 (${archived.key}).`,
+            meta: { s3ArchiveKey: archived.key },
+          });
         }
       } catch (archiveErr) {
         allWarnings.push(
@@ -119,6 +142,24 @@ export async function executeSearchRun(
     });
 
     allWarnings.push(...qualified.warnings);
+
+    await appendRunLog(run.id, {
+      level: "INFO",
+      source: "FILTER",
+      message: `Funnel: Raw Scraped: ${apifyResult.rawScrapedCount} -> Valid Schema: ${apifyResult.validNormalizedCount} -> Within Date/Role Window: ${apifyResult.jobs.length} -> Non-Consultancy Direct Companies: ${qualified.directCompaniesCount} -> Net-New Unique Saved: ${qualified.companiesUpserted}/100`,
+      meta: {
+        rawScrapedCount: apifyResult.rawScrapedCount,
+        validNormalizedCount: apifyResult.validNormalizedCount,
+        filteredOutByDate: apifyResult.filteredOutByDate,
+        filteredOutByRole: apifyResult.filteredOutByRole,
+        inWindowCount: apifyResult.jobs.length,
+        duplicatesSkipped: qualified.duplicatesSkipped,
+        blacklistedSkipped: qualified.blacklistedSkipped,
+        consultanciesFiltered: qualified.consultanciesFiltered,
+        directCompaniesCount: qualified.directCompaniesCount,
+        companiesUpserted: qualified.companiesUpserted,
+      },
+    });
 
     const touchedLeadIds = qualified.touchedLeadIds;
     const totalLeads = touchedLeadIds.length;
@@ -200,6 +241,31 @@ export async function executeSearchRun(
 
     const finalMessage = `Completed (${run.industryDomain}): ${apifyResult.jobs.length} signals, ${qualified.companiesUpserted} new companies (${qualified.duplicatesSkipped} duplicate jobs skipped), ${companiesEnriched}/${totalLeads} with direct contact, ${qualified.consultanciesFiltered} consultancies filtered.`;
 
+    const usageAgg = await prisma.apiUsageEvent.aggregate({
+      where: { searchRunId: run.id },
+      _sum: { costUsd: true, totalTokens: true },
+    });
+    const totalRunCostUsd = usageAgg._sum.costUsd ?? apifyResult.totalCostUsd ?? 0;
+    const totalRunTokens = usageAgg._sum.totalTokens ?? 0;
+
+    await appendRunLog(run.id, {
+      level: "SUCCESS",
+      source: "DB_SAVE",
+      message: `${finalMessage} Total API cost: ${formatInrFromUsd(totalRunCostUsd)} (${totalRunTokens} AI tokens).`,
+      meta: {
+        totalCostInr: formatInrFromUsd(totalRunCostUsd),
+        totalCostUsd: totalRunCostUsd,
+        totalTokens: totalRunTokens,
+        jobsFound: apifyResult.jobs.length,
+        companiesUpserted: qualified.companiesUpserted,
+        companiesEnriched,
+        consultanciesFiltered: qualified.consultanciesFiltered,
+        warningsCount: allWarnings.length,
+      },
+    });
+
+    const finalMessageWithCost = `${finalMessage} Cost: ${formatInrFromUsd(totalRunCostUsd)}`;
+
     // Stage 4: Complete (100%)
     await prisma.searchRun.update({
       where: { id: run.id },
@@ -211,7 +277,7 @@ export async function executeSearchRun(
         companiesUpserted: qualified.companiesUpserted,
         companiesEnriched,
         warnings: allWarnings,
-        statusMessage: finalMessage,
+        statusMessage: finalMessageWithCost,
         completedAt: new Date(),
       },
     });
@@ -257,6 +323,12 @@ export async function executeSearchRun(
         warnings: allWarnings,
         statusMessage: `Failed: ${errorMessage}`,
       },
+    });
+    await appendRunLog(run.id, {
+      level: "ERROR",
+      source: "DB_SAVE",
+      message: `SearchRun failed: ${errorMessage}`,
+      meta: { errorMessage },
     });
     await recordAppLog({
       level: "ERROR",

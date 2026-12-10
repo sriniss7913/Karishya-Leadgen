@@ -23,6 +23,10 @@ export interface GeminiGroundedCompanyResult {
   domain: string | null;
   companyPhone: string | null;
   contacts: GeminiGroundedContactPerson[];
+  querySent?: string;
+  groundingUrls?: string[];
+  totalTokens?: number;
+  estimatedUsd?: number;
   skipped: boolean;
   error?: string;
 }
@@ -178,7 +182,9 @@ Return ONLY a valid JSON block with this exact shape:
     const groundingUrls = groundingChunks
       .map((c) => c.web?.uri)
       .filter((u): u is string => Boolean(u))
-      .slice(0, 3);
+      .slice(0, 5);
+    const querySummary = `${params.companyName} (${locationHint}) HR / official contact`;
+    const estimatedUsd = tokensSent * 0.0000001 + tokensReceived * 0.0000004;
 
     const contacts: GeminiGroundedContactPerson[] = [];
     for (const c of parsed?.contacts ?? []) {
@@ -228,6 +234,7 @@ Return ONLY a valid JSON block with this exact shape:
       tokensSent,
       tokensReceived,
       totalTokens,
+      costUsd: estimatedUsd,
       unitsCount: contacts.length,
       durationMs: Date.now() - startedAt,
       searchRunId: params.searchRunId,
@@ -238,6 +245,10 @@ Return ONLY a valid JSON block with this exact shape:
       domain,
       companyPhone,
       contacts: contacts.slice(0, 2),
+      querySent: querySummary,
+      groundingUrls,
+      totalTokens,
+      estimatedUsd,
       skipped: false,
     };
   } catch (err) {

@@ -4,8 +4,10 @@ import { ApifyClient } from "apify-client";
 import { ApifyDeepScanStatus, PhoneRevealStatus } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { calculateLeadScore, hasUrgencySignal } from "@/lib/normalize";
+import { formatInrFromUsd } from "@/lib/utils";
 import { recordApiUsage, recordAppLog } from "@/lib/telemetry";
 import { groundCompanyContactsWithGemini } from "@/services/geminiService";
+import { appendRunLog } from "@/services/runLogger";
 
 const APIFY_PROFILE_ACTOR =
   process.env.APIFY_PROFILE_ACTOR?.trim() || "dev_fusion/linkedin-profile-scraper";
@@ -403,6 +405,9 @@ async function runWebsiteCrawlAndMxPatterns(
   if (!lead) return 0;
 
   let decisionMakersUpdated = 0;
+  let websiteEmailFound: string | null = null;
+  let websitePhoneFound: string | null = null;
+  let smtpVerifiedCount = 0;
   const siteTarget = lead.website || lead.domain;
   let companyMxHosts: string[] = [];
   if (lead.domain) {
@@ -426,6 +431,8 @@ async function runWebsiteCrawlAndMxPatterns(
     }
 
     const scrapedPhone = crawled.phones[0] ?? null;
+    websiteEmailFound = verifiedWebsiteEmail;
+    websitePhoneFound = scrapedPhone;
 
     if (verifiedWebsiteEmail || scrapedPhone) {
       const existingDm = await prisma.decisionMaker.findFirst({
@@ -503,6 +510,7 @@ async function runWebsiteCrawlAndMxPatterns(
             },
           });
           decisionMakersUpdated += 1;
+          smtpVerifiedCount += 1;
           matchedSmtp = true;
           break;
         }
@@ -520,6 +528,35 @@ async function runWebsiteCrawlAndMxPatterns(
         decisionMakersUpdated += 1;
       }
     }
+  }
+
+  if (siteTarget || lead.domain) {
+    const mxStatus = companyMxHosts.length > 0 ? "valid" : "missing";
+    const foundSummary = [
+      websiteEmailFound ? `email=${websiteEmailFound}` : null,
+      websitePhoneFound ? `phone=${websitePhoneFound}` : null,
+      smtpVerifiedCount > 0 ? `smtpVerified=${smtpVerifiedCount}` : null,
+    ]
+      .filter(Boolean)
+      .join(", ");
+
+    await appendRunLog(searchRunId, {
+      level: foundSummary ? "SUCCESS" : "INFO",
+      source: "WEBSITE_MX",
+      message: `${lead.companyName} (${lead.domain || siteTarget}): MX ${mxStatus}${
+        foundSummary ? ` — found ${foundSummary} (₹0)` : " — no direct email/WhatsApp found on /contact or /careers"
+      }`,
+      meta: {
+        company: lead.companyName,
+        domain: lead.domain,
+        siteTarget,
+        mxStatus,
+        mxHostsCount: companyMxHosts.length,
+        websiteEmailFound,
+        websitePhoneFound,
+        smtpVerifiedCount,
+      },
+    });
   }
 
   return decisionMakersUpdated;
@@ -602,6 +639,37 @@ export async function runTier1ContactDiscovery(
       domainHint: lead.domain,
       openRoles: lead.jobSignals.map((j) => j.jobTitle),
       searchRunId,
+    });
+
+    const costInr = formatInrFromUsd(geminiRes.estimatedUsd ?? 0);
+    const groundingUrls = geminiRes.groundingUrls ?? [];
+    await appendRunLog(searchRunId, {
+      level: geminiRes.skipped ? "WARN" : "INFO",
+      source: "GEMINI_SEARCH",
+      message: geminiRes.skipped
+        ? `Gemini Web Search skipped for ${lead.companyName}: ${geminiRes.error || "unavailable"}`
+        : `Gemini Web Search (${lead.companyName}): ${geminiRes.contacts.length} HR/Founder contact(s), domain=${
+            geminiRes.domain || "none"
+          }, phone=${geminiRes.companyPhone || "none"} • ${groundingUrls.length} source(s) • ${
+            geminiRes.totalTokens ?? 0
+          } tok (${costInr})`,
+      meta: {
+        company: lead.companyName,
+        querySent: geminiRes.querySent,
+        groundingUrls,
+        domain: geminiRes.domain,
+        website: geminiRes.website,
+        companyPhone: geminiRes.companyPhone,
+        contacts: geminiRes.contacts.map((c) => ({
+          fullName: c.fullName,
+          designation: c.designation,
+          linkedinProfileUrl: c.linkedinProfileUrl,
+          email: c.email,
+          phoneOrWhatsapp: c.phoneOrWhatsapp,
+        })),
+        totalTokens: geminiRes.totalTokens ?? 0,
+        costInr,
+      },
     });
 
     let discoveredNewDomainOrName = false;
@@ -724,6 +792,13 @@ export async function runTier1ContactDiscovery(
         );
       }
     }
+  } else if (!options?.skipExternalApifySearch) {
+    await appendRunLog(searchRunId, {
+      level: "INFO",
+      source: "GEMINI_SEARCH",
+      message: `Skipped Gemini Web Search for ${lead.companyName} — Steps 1-2 already found verified email & phone (₹0).`,
+      meta: { company: lead.companyName },
+    });
   }
 
   const leadScore = await recalculateCompanyLeadScore(lead.id);
@@ -754,6 +829,12 @@ export async function runTier2ApifyProfileEnrichment(
 
   // Check if Tier 1 already provided a verified direct email or phone/WhatsApp
   if (hasVerifiedDirectContact(lead.decisionMakers)) {
+    await appendRunLog(searchRunId, {
+      level: "SUCCESS",
+      source: "APIFY",
+      message: `Skipped ${APIFY_PROFILE_ACTOR} for ${lead.companyName} — verified email/phone already found via Website/Gemini (saved ${formatInrFromUsd(0.01)}+).`,
+      meta: { company: lead.companyName, actor: APIFY_PROFILE_ACTOR },
+    });
     await prisma.companyLead.update({
       where: { id: lead.id },
       data: {
@@ -787,6 +868,12 @@ export async function runTier2ApifyProfileEnrichment(
   const apifyToken = process.env.APIFY_API_TOKEN?.trim();
   if (!apifyToken) {
     const reason = "APIFY_API_TOKEN is not configured.";
+    await appendRunLog(searchRunId, {
+      level: "WARN",
+      source: "APIFY",
+      message: `Skipped ${APIFY_PROFILE_ACTOR} for ${lead.companyName} — APIFY_API_TOKEN is not configured.`,
+      meta: { company: lead.companyName, actor: APIFY_PROFILE_ACTOR },
+    });
     await prisma.companyLead.update({
       where: { id: lead.id },
       data: {
@@ -810,6 +897,12 @@ export async function runTier2ApifyProfileEnrichment(
   if (linkedinUrls.length === 0) {
     const reason =
       "No HR or Founder LinkedIn profile URLs found in Tier 1 discovery.";
+    await appendRunLog(searchRunId, {
+      level: "WARN",
+      source: "APIFY",
+      message: `Skipped ${APIFY_PROFILE_ACTOR} for ${lead.companyName} — no HR/Founder LinkedIn URL available.`,
+      meta: { company: lead.companyName, actor: APIFY_PROFILE_ACTOR },
+    });
     await prisma.companyLead.update({
       where: { id: lead.id },
       data: {
@@ -835,6 +928,16 @@ export async function runTier2ApifyProfileEnrichment(
   let decisionMakersUpdated = 0;
 
   try {
+    await appendRunLog(searchRunId, {
+      level: "INFO",
+      source: "APIFY",
+      message: `Triggered ${APIFY_PROFILE_ACTOR} for ${lead.companyName} (${linkedinUrls.length} LinkedIn profile(s) — direct contact missing after Steps 1-3).`,
+      meta: {
+        company: lead.companyName,
+        actor: APIFY_PROFILE_ACTOR,
+        linkedinUrls,
+      },
+    });
     const run = await client.actor(APIFY_PROFILE_ACTOR).call(
       {
         profileUrls: linkedinUrls,
@@ -972,6 +1075,22 @@ export async function runTier2ApifyProfileEnrichment(
     });
 
     const leadScore = await recalculateCompanyLeadScore(lead.id);
+    await appendRunLog(searchRunId, {
+      level: foundDirect ? "SUCCESS" : "WARN",
+      source: "APIFY",
+      message: `Apify Profile Enricher finished for ${lead.companyName}: ${
+        foundDirect ? "verified contact extracted" : "no email/phone returned"
+      } (runId=${run?.id || "n/a"}, ${itemCount} item(s), ${formatInrFromUsd(costUsd)}).`,
+      meta: {
+        company: lead.companyName,
+        actor: APIFY_PROFILE_ACTOR,
+        apifyRunId: run?.id,
+        itemCount,
+        foundDirect,
+        costInr: formatInrFromUsd(costUsd),
+        durationMs: Date.now() - startedAt,
+      },
+    });
     return {
       companyName: lead.companyName,
       status,
@@ -1000,6 +1119,17 @@ export async function runTier2ApifyProfileEnrichment(
         companyLeadId: lead.id,
         actorId: APIFY_PROFILE_ACTOR,
         searchRunId,
+      },
+    });
+    await appendRunLog(searchRunId, {
+      level: "ERROR",
+      source: "APIFY",
+      message: `Apify Profile Enricher failed for ${lead.companyName}: ${msg}`,
+      meta: {
+        company: lead.companyName,
+        actor: APIFY_PROFILE_ACTOR,
+        error: msg,
+        durationMs: Date.now() - startedAt,
       },
     });
 

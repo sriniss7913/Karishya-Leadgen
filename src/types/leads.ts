@@ -111,6 +111,23 @@ export interface SearchCampaignDTO {
   createdAt: string;
 }
 
+export type RunLogLevel = "INFO" | "WARN" | "ERROR" | "SUCCESS";
+export type RunLogSource =
+  | "APIFY"
+  | "NORMALIZER"
+  | "FILTER"
+  | "WEBSITE_MX"
+  | "GEMINI_SEARCH"
+  | "DB_SAVE";
+
+export interface RunLogEntryDTO {
+  timestamp: string;
+  level: RunLogLevel;
+  source: RunLogSource;
+  message: string;
+  meta?: Record<string, unknown>;
+}
+
 export interface SearchRunDTO {
   id: string;
   campaignId: string | null;
@@ -135,6 +152,7 @@ export interface SearchRunDTO {
   companiesEnriched: number;
   warnings: string[];
   errorMessage: string | null;
+  runLogs?: RunLogEntryDTO[];
   s3ArchiveKey?: string | null;
   createdAt: string;
   updatedAt: string;
