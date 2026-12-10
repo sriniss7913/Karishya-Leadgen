@@ -1,7 +1,25 @@
 import { Queue } from "bullmq";
 import { getRedisConnection } from "@/lib/redis";
+import { RunCancelledError, registerRunAbortController } from "@/lib/cancellation";
 import { executeSearchRun } from "@/services/pipelineRunner";
 import { appendRunLog } from "@/services/runLogger";
+
+function runInlineWithAbort(searchRunId: string, model?: string) {
+  setImmediate(() => {
+    void (async () => {
+      const { controller, cleanup } = await registerRunAbortController(searchRunId);
+      try {
+        await executeSearchRun(searchRunId, model, controller.signal);
+      } catch (runErr) {
+        if (!(runErr instanceof RunCancelledError)) {
+          console.error("[InProcessFallback] SearchRun failed:", runErr);
+        }
+      } finally {
+        await cleanup();
+      }
+    })();
+  });
+}
 
 export const PIPELINE_QUEUE_NAME = "lead-discovery-pipeline";
 
@@ -59,11 +77,7 @@ export async function enqueueSearchRun(
         message:
           "No active BullMQ worker connected to Redis; executing pipeline inline asynchronously.",
       });
-      setImmediate(() => {
-        void executeSearchRun(searchRunId, model).catch((runErr) => {
-          console.error("[InProcessFallback] SearchRun failed:", runErr);
-        });
-      });
+      runInlineWithAbort(searchRunId, model);
       return { queuedVia: "in_process" };
     }
 
@@ -86,11 +100,7 @@ export async function enqueueSearchRun(
         err instanceof Error ? err.message : String(err)
       }); running pipeline inline asynchronously.`,
     });
-    setImmediate(() => {
-      void executeSearchRun(searchRunId, model).catch((runErr) => {
-        console.error("[InProcessFallback] SearchRun failed:", runErr);
-      });
-    });
+    runInlineWithAbort(searchRunId, model);
     return { queuedVia: "in_process" };
   }
 }

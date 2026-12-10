@@ -1,10 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { guardApprovedUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { isAdminRole, sanitizeSearchRunForUser } from "@/lib/runSanitizer";
 
 export async function GET(req: NextRequest) {
   const auth = await guardApprovedUser(req);
   if (auth.errorResponse) return auth.errorResponse;
+
+  const isAdmin = isAdminRole(auth.user.role);
 
   try {
     const { searchParams } = new URL(req.url);
@@ -25,6 +28,7 @@ export async function GET(req: NextRequest) {
         dateFilterType: true,
         status: true,
         progressPercent: true,
+        currentStage: true,
         statusMessage: true,
         jobsFound: true,
         consultanciesFiltered: true,
@@ -41,7 +45,7 @@ export async function GET(req: NextRequest) {
 
     const runIds = runs.map((r) => r.id);
     const costRows =
-      runIds.length > 0
+      isAdmin && runIds.length > 0
         ? await prisma.apiUsageEvent.groupBy({
             by: ["searchRunId"],
             where: { searchRunId: { in: runIds } },
@@ -62,10 +66,19 @@ export async function GET(req: NextRequest) {
     );
 
     const formatted = runs.map(({ runLogs, ...rest }) => {
+      const sanitized = sanitizeSearchRunForUser(rest, auth.user.role);
+      if (!isAdmin) {
+        return {
+          ...sanitized,
+          logCount: 0,
+          totalCostUsd: 0,
+          totalTokens: 0,
+        };
+      }
       const logsArr = Array.isArray(runLogs) ? runLogs : [];
       const cost = costMap.get(rest.id);
       return {
-        ...rest,
+        ...sanitized,
         logCount: logsArr.length,
         totalCostUsd: cost?.costUsd ?? 0,
         totalTokens: cost?.totalTokens ?? 0,

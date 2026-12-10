@@ -19,7 +19,8 @@ export type SearchRunStatus =
   | "AI_FILTERING"
   | "ENRICHING_CONTACTS"
   | "COMPLETED"
-  | "FAILED";
+  | "FAILED"
+  | "CANCELLED";
 
 export type PhoneRevealStatus =
   | "NOT_REQUESTED"
@@ -145,6 +146,7 @@ export interface SearchRunDTO {
   maxChargeUsd: number;
   status: SearchRunStatus;
   progressPercent: number;
+  currentStage?: string;
   statusMessage: string;
   jobsFound: number;
   consultanciesFiltered: number;

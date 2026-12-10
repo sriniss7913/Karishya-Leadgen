@@ -11,6 +11,7 @@ import React, {
 import { usePathname } from "next/navigation";
 import { Loader2, Radar } from "lucide-react";
 import type { SearchRunDTO, SearchRunStatus } from "@/types/leads";
+import { isAdminRole, resolveGenericStage } from "@/lib/runSanitizer";
 
 export const ACTIVE_RUN_STORAGE_KEY = "karishya_active_search_run_id";
 
@@ -30,10 +31,12 @@ const ACTIVE_STATUSES = new Set<SearchRunStatus>([
 interface DiscoveryProgressContextValue {
   activeRun: SearchRunDTO | null;
   isRunning: boolean;
+  isCancelling: boolean;
   elapsedSec: number;
   errorMsg: string | null;
   activityLog: DiscoveryActivityEntry[];
   startTrackingRun: (run: SearchRunDTO) => void;
+  cancelActiveRun: (runId: string) => Promise<void>;
   setErrorMsg: (msg: string | null) => void;
   appendActivity: (text: string) => void;
   resetActivity: (initialText?: string) => void;
@@ -81,11 +84,29 @@ export function DiscoveryProgressProvider({
   children: React.ReactNode;
 }) {
   const pathname = usePathname();
+  const [isAdminUser, setIsAdminUser] = useState(false);
   const [activeRun, setActiveRun] = useState<SearchRunDTO | null>(null);
   const [isRunning, setIsRunning] = useState(false);
+  const [isCancelling, setIsCancelling] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [activityLog, setActivityLog] = useState<DiscoveryActivityEntry[]>([]);
+
+  useEffect(() => {
+    if (pathname === "/login" || pathname === "/register") return;
+    let cancelled = false;
+    void fetch("/api/auth/me")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!cancelled && data?.user) {
+          setIsAdminUser(isAdminRole(data.user.role));
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [pathname]);
 
   const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastStatusTextRef = useRef<string>("");
@@ -140,10 +161,11 @@ export function DiscoveryProgressProvider({
       currentPollingIdRef.current = runId;
 
       try {
-        const res = await fetch(`/api/search-runs/${runId}`);
+        const res = await fetch(`/api/discovery/runs/${runId}`);
         if (res.status === 401 || res.status === 403 || res.status === 404) {
           if (currentPollingIdRef.current === runId) {
             setIsRunning(false);
+            setIsCancelling(false);
             syncRunIdToStorageAndUrl(null);
           }
           return;
@@ -163,6 +185,7 @@ export function DiscoveryProgressProvider({
 
         if (run.status === "COMPLETED") {
           setIsRunning(false);
+          setIsCancelling(false);
           currentPollingIdRef.current = null;
           syncRunIdToStorageAndUrl(null);
           window.dispatchEvent(
@@ -173,8 +196,24 @@ export function DiscoveryProgressProvider({
           return;
         }
 
+        if (run.status === "CANCELLED") {
+          setIsRunning(false);
+          setIsCancelling(false);
+          currentPollingIdRef.current = null;
+          syncRunIdToStorageAndUrl(null);
+          if ((run.companiesUpserted ?? 0) > 0) {
+            window.dispatchEvent(
+              new CustomEvent("karishya:discovery-completed", {
+                detail: { searchRun: run },
+              })
+            );
+          }
+          return;
+        }
+
         if (run.status === "FAILED") {
           setIsRunning(false);
+          setIsCancelling(false);
           currentPollingIdRef.current = null;
           setErrorMsg(run.errorMessage || "Discovery pipeline failed.");
           syncRunIdToStorageAndUrl(null);
@@ -187,6 +226,7 @@ export function DiscoveryProgressProvider({
         }, 1800);
       } catch (err) {
         setIsRunning(false);
+        setIsCancelling(false);
         currentPollingIdRef.current = null;
         setErrorMsg(
           err instanceof Error ? err.message : "Error polling discovery status."
@@ -199,6 +239,7 @@ export function DiscoveryProgressProvider({
   const startTrackingRun = useCallback(
     (run: SearchRunDTO) => {
       setErrorMsg(null);
+      setIsCancelling(false);
       setActiveRun(run);
       if (ACTIVE_STATUSES.has(run.status)) {
         setIsRunning(true);
@@ -210,6 +251,50 @@ export function DiscoveryProgressProvider({
       }
     },
     [pollRun]
+  );
+
+  const cancelActiveRun = useCallback(
+    async (runId: string) => {
+      if (!runId || isCancelling) return;
+      setIsCancelling(true);
+      try {
+        const res = await fetch(`/api/discovery/runs/${runId}/cancel`, {
+          method: "POST",
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          setIsCancelling(false);
+          setErrorMsg(data.error || "Failed to cancel search run.");
+          return;
+        }
+        if (data.searchRun) {
+          const cancelledRun = data.searchRun as SearchRunDTO;
+          setActiveRun(cancelledRun);
+          setIsRunning(false);
+          setIsCancelling(false);
+          if (pollTimerRef.current) {
+            clearTimeout(pollTimerRef.current);
+            pollTimerRef.current = null;
+          }
+          currentPollingIdRef.current = null;
+          syncRunIdToStorageAndUrl(null);
+          appendActivity("[PIPELINE] Run cancelled by user");
+          if ((cancelledRun.companiesUpserted ?? 0) > 0) {
+            window.dispatchEvent(
+              new CustomEvent("karishya:discovery-completed", {
+                detail: { searchRun: cancelledRun },
+              })
+            );
+          }
+        }
+      } catch (err) {
+        setIsCancelling(false);
+        setErrorMsg(
+          err instanceof Error ? err.message : "Failed to cancel search run."
+        );
+      }
+    },
+    [isCancelling, appendActivity]
   );
 
   // Restore active search run across page reloads & route switches
@@ -225,7 +310,7 @@ export function DiscoveryProgressProvider({
         const candidateId = urlRunId || storedRunId;
 
         if (candidateId) {
-          const res = await fetch(`/api/search-runs/${candidateId}`);
+          const res = await fetch(`/api/discovery/runs/${candidateId}`);
           if (res.ok) {
             const data = await res.json();
             const run = data.searchRun as SearchRunDTO | undefined;
@@ -273,15 +358,23 @@ export function DiscoveryProgressProvider({
   const showFloatingBar =
     isRunning && activeRun && ACTIVE_STATUSES.has(activeRun.status);
 
+  const floatingLabel = activeRun
+    ? isAdminUser
+      ? activeRun.statusMessage
+      : resolveGenericStage(activeRun)
+    : "";
+
   return (
     <DiscoveryProgressContext.Provider
       value={{
         activeRun,
         isRunning,
+        isCancelling,
         elapsedSec,
         errorMsg,
         activityLog,
         startTrackingRun,
+        cancelActiveRun,
         setErrorMsg,
         appendActivity,
         resetActivity,
@@ -298,8 +391,9 @@ export function DiscoveryProgressProvider({
               <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-indigo-300" />
               <Radar className="h-3.5 w-3.5 shrink-0 text-emerald-300 hidden sm:block" />
               <span className="truncate font-medium">
-                Discovery in progress: {activeRun.progressPercent}% —{" "}
-                {activeRun.statusMessage}
+                {isCancelling
+                  ? "Cancelling search run..."
+                  : `Discovery in progress: ${activeRun.progressPercent}% — ${floatingLabel}`}
               </span>
             </div>
             <div className="flex items-center gap-3 shrink-0 font-mono text-[11px] text-indigo-200">

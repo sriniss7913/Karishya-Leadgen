@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { guardApprovedUser } from "@/lib/auth";
+import { sanitizeSearchRunForUser } from "@/lib/runSanitizer";
 
 export const dynamic = "force-dynamic";
 
@@ -25,7 +26,9 @@ export async function GET(req: NextRequest, context: RouteContext) {
       );
     }
 
-    return NextResponse.json({ searchRun });
+    return NextResponse.json({
+      searchRun: sanitizeSearchRunForUser(searchRun, auth.user.role),
+    });
   } catch (err) {
     console.error("GET /api/discovery/status/[runId] failed:", err);
     return NextResponse.json(

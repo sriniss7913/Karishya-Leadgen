@@ -9,6 +9,10 @@ import { recordActivityLog, recordAppLog } from "@/lib/telemetry";
 import { PORTAL_OPTIONS } from "@/lib/utils";
 import { resolveCanonicalDomain } from "@/lib/industryDomains";
 import { enforceApiQuota, quotaErrorResponse } from "@/lib/quota";
+import {
+  GENERIC_STAGE_LABELS,
+  sanitizeSearchRunForUser,
+} from "@/lib/runSanitizer";
 
 export const dynamic = "force-dynamic";
 
@@ -161,7 +165,7 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({
           searchRunId: cachedRun.id,
           cached: true,
-          searchRun: cachedRun,
+          searchRun: sanitizeSearchRunForUser(cachedRun, auth.user.role),
         });
       }
     }
@@ -199,7 +203,8 @@ export async function POST(req: NextRequest) {
             : null,
         maxChargeUsd,
         status: SearchRunStatus.QUEUED,
-        progressPercent: 5,
+        progressPercent: 10,
+        currentStage: GENERIC_STAGE_LABELS.INITIALIZING,
         statusMessage: `Queued ${industryDomain} (target ${targetLeadsPerRun} leads across ${portals.join(", ")})...`,
       },
     });
@@ -238,7 +243,7 @@ export async function POST(req: NextRequest) {
         cached: false,
         queuedVia: queueInfo.queuedVia,
         quota,
-        searchRun,
+        searchRun: sanitizeSearchRunForUser(searchRun, auth.user.role),
       },
       { status: 202 }
     );

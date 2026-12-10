@@ -592,6 +592,7 @@ export default function DashboardPage() {
               geminiConfigured={geminiConfigured}
               apifyConfigured={apifyConfigured}
               apolloConfigured={apolloConfigured}
+              userRole={currentUser.role}
               targetLeadsPerRun={targetLeadsPerRun}
               targetLeadsPerPortal={targetLeadsPerPortal}
               remainingCredits={currentUser.remaining_credits}

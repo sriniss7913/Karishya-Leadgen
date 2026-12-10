@@ -19,7 +19,56 @@ import {
 import { PORTAL_OPTIONS, formatInrFromUsd } from "@/lib/utils";
 import { recordApiUsage, recordAppLog } from "@/lib/telemetry";
 import { resolveCanonicalDomain } from "@/lib/industryDomains";
+import { RunCancelledError, throwIfRunCancelled } from "@/lib/cancellation";
 import { appendRunLog } from "@/services/runLogger";
+
+async function runActorCancellable(
+  client: ApifyClient,
+  actorId: string,
+  input: Record<string, unknown>,
+  options: { maxTotalChargeUsd: number; timeoutSecs: number },
+  searchRunId?: string,
+  signal?: AbortSignal
+) {
+  if (searchRunId) {
+    await throwIfRunCancelled(searchRunId, signal);
+  } else if (signal?.aborted) {
+    throw new RunCancelledError("Cancelled by user");
+  }
+
+  const started = await client.actor(actorId).start(input, {
+    maxTotalChargeUsd: options.maxTotalChargeUsd,
+    timeout: options.timeoutSecs,
+  });
+
+  const deadline = Date.now() + (options.timeoutSecs + 15) * 1000;
+  let current = started;
+
+  while (Date.now() < deadline) {
+    if (signal?.aborted) {
+      await client.run(started.id).abort().catch(() => undefined);
+      throw new RunCancelledError("Cancelled by user");
+    }
+    if (searchRunId) {
+      try {
+        await throwIfRunCancelled(searchRunId, signal);
+      } catch (cancelErr) {
+        await client.run(started.id).abort().catch(() => undefined);
+        throw cancelErr;
+      }
+    }
+
+    current = await client.run(started.id).waitForFinish({ waitSecs: 4 });
+    if (
+      current.status !== "READY" &&
+      current.status !== "RUNNING"
+    ) {
+      return current;
+    }
+  }
+
+  return current;
+}
 
 const MAX_OVERSAMPLED_JOBS_FOR_QUALIFICATION = 600;
 
@@ -57,6 +106,7 @@ export interface ApifyExtractionParams {
   excludeRoles?: string[];
   roundNumber?: number;
   perActorRawLimit?: PerActorRawLimitMap;
+  signal?: AbortSignal;
 }
 
 export interface ApifyExtractionResult {
@@ -726,12 +776,14 @@ export async function extractJobsViaApify(
 
           const taskOutcomes = await Promise.allSettled(
             naukriTasks.map(async (task) => {
-              const run = await client.actor(task.actorId).call(task.input, {
-                maxTotalChargeUsd: maxChargeUsd,
-                timeout: 120,
-                waitSecs: 130,
-                log: null,
-              });
+              const run = await runActorCancellable(
+                client,
+                task.actorId,
+                task.input,
+                { maxTotalChargeUsd: maxChargeUsd, timeoutSecs: 120 },
+                params.searchRunId,
+                params.signal
+              );
               const cost =
                 typeof (run as { usageTotalUsd?: unknown })?.usageTotalUsd === "number"
                   ? (run as { usageTotalUsd: number }).usageTotalUsd
@@ -747,6 +799,19 @@ export async function extractJobsViaApify(
               return { runId, cost, batchItems };
             })
           );
+
+          if (params.signal?.aborted) {
+            throw new RunCancelledError("Cancelled by user");
+          }
+          if (
+            taskOutcomes.some(
+              (o) =>
+                o.status === "rejected" &&
+                o.reason instanceof RunCancelledError
+            )
+          ) {
+            throw new RunCancelledError("Cancelled by user");
+          }
 
           const runIds: string[] = [];
           const seenNaukriUrls = new Set<string>();
@@ -803,12 +868,14 @@ export async function extractJobsViaApify(
             },
           });
 
-          const run = await client.actor(actorId).call(input, {
-            maxTotalChargeUsd: maxChargeUsd,
-            timeout: actorTimeoutSecs,
-            waitSecs: actorTimeoutSecs,
-            log: null,
-          });
+          const run = await runActorCancellable(
+            client,
+            actorId,
+            input,
+            { maxTotalChargeUsd: maxChargeUsd, timeoutSecs: actorTimeoutSecs },
+            params.searchRunId,
+            params.signal
+          );
 
           totalPortalCostUsd =
             typeof (run as { usageTotalUsd?: unknown })?.usageTotalUsd === "number"
@@ -1015,6 +1082,9 @@ export async function extractJobsViaApify(
           costUsd: totalPortalCostUsd,
         };
       } catch (err) {
+        if (err instanceof RunCancelledError || params.signal?.aborted) {
+          throw new RunCancelledError("Cancelled by user");
+        }
         const msg = err instanceof Error ? err.message : String(err);
         const httpStatus =
           (err as { statusCode?: number; status?: number })?.statusCode ??
@@ -1083,6 +1153,8 @@ export async function extractJobsViaApify(
       graceBufferedCount += res.value.graceBufferedCount;
       filteredOutByRole += res.value.filteredByRoleCount;
       totalCostUsd += res.value.costUsd;
+    } else if (res.reason instanceof RunCancelledError) {
+      throw res.reason;
     } else {
       const reason =
         res.reason instanceof Error ? res.reason.message : String(res.reason);

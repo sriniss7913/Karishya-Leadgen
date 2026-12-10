@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { SearchRunStatus } from "@prisma/client";
 import { guardApprovedUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { sanitizeSearchRunForUser } from "@/lib/runSanitizer";
 
 export const dynamic = "force-dynamic";
 
@@ -26,7 +27,11 @@ export async function GET(req: NextRequest) {
       orderBy: { createdAt: "desc" },
     });
 
-    return NextResponse.json({ searchRun: activeRun });
+    return NextResponse.json({
+      searchRun: activeRun
+        ? sanitizeSearchRunForUser(activeRun, auth.user.role)
+        : null,
+    });
   } catch (err) {
     console.error("GET /api/search-runs/active failed:", err);
     return NextResponse.json(

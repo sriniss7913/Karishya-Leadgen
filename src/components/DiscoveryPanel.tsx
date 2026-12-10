@@ -14,11 +14,18 @@ import {
   RefreshCw,
   ShieldCheck,
   Sparkles,
+  Square,
   Terminal,
+  XCircle,
 } from "lucide-react";
 import { ChipInput } from "@/components/ChipInput";
 import { ExecutionLogsDrawer } from "@/components/ExecutionLogsDrawer";
 import { useDiscoveryProgress } from "@/components/DiscoveryProgressContext";
+import {
+  USER_PROGRESS_STEPS,
+  isAdminRole,
+  resolveGenericStage,
+} from "@/lib/runSanitizer";
 import type {
   DateFilterType,
   SearchRunDTO,
@@ -38,6 +45,7 @@ interface DiscoveryPanelProps {
   geminiConfigured: boolean;
   apifyConfigured: boolean;
   apolloConfigured: boolean;
+  userRole?: string;
   targetLeadsPerRun?: number;
   targetLeadsPerPortal?: number;
   remainingCredits: number | null;
@@ -72,6 +80,7 @@ export function DiscoveryPanel({
   geminiConfigured,
   apifyConfigured,
   apolloConfigured,
+  userRole,
   targetLeadsPerRun = 40,
   targetLeadsPerPortal = 10,
   remainingCredits,
@@ -79,13 +88,16 @@ export function DiscoveryPanel({
   onDiscoveryCompleted,
   onQuotaUpdated,
 }: DiscoveryPanelProps) {
+  const isAdmin = isAdminRole(userRole);
   const {
     activeRun,
     isRunning,
+    isCancelling,
     elapsedSec,
     errorMsg,
     activityLog,
     startTrackingRun,
+    cancelActiveRun,
     setErrorMsg,
     appendActivity,
     resetActivity,
@@ -220,7 +232,16 @@ export function DiscoveryPanel({
     ? PIPELINE_STEPS.findIndex((s) => s.key === activeRun.status)
     : -1;
   const isCompleted = activeRun?.status === "COMPLETED";
-  const progressPercent = activeRun?.progressPercent ?? (isRunning ? 5 : 0);
+  const isCancelled = activeRun?.status === "CANCELLED";
+  const progressPercent = activeRun?.progressPercent ?? (isRunning ? 10 : 0);
+  const currentGenericStage = activeRun
+    ? resolveGenericStage(activeRun)
+    : isRunning
+    ? "Initializing search..."
+    : "";
+  const activeGenericStepIdx = isCompleted
+    ? USER_PROGRESS_STEPS.length - 1
+    : USER_PROGRESS_STEPS.findIndex((s) => s.label === currentGenericStage);
   const perPortalShare =
     portals.length > 0
       ? Math.max(1, Math.ceil(targetLeadsPerRun / portals.length))
@@ -233,19 +254,16 @@ export function DiscoveryPanel({
           <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-indigo-50 text-indigo-600 border border-indigo-100">
             <Radar className="h-5 w-5" />
           </div>
-          <div>
-            <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-base font-semibold text-slate-900">
-                Run Production Lead Discovery
-              </h2>
+          <div className="flex flex-wrap items-center gap-2 pt-2">
+            <h2 className="text-base font-semibold text-slate-900">
+              Run Production Lead Discovery
+            </h2>
+            {isAdmin && (
               <span className="inline-flex items-center gap-1 rounded-full bg-indigo-50 px-2.5 py-0.5 text-[11px] font-semibold text-indigo-700 border border-indigo-200">
                 <Sparkles className="h-3 w-3" />
                 {targetLeadsPerRun} Leads / Run
               </span>
-            </div>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Extracts date-filtered jobs across selected portals, enriches contacts via Gemini Search + MX/SMTP, and archives datasets to S3.
-            </p>
+            )}
           </div>
         </div>
 
@@ -281,43 +299,62 @@ export function DiscoveryPanel({
             <span className="text-[11px] text-slate-400">(5/run)</span>
           </div>
 
-          <button
-            type="button"
-            onClick={() => openLogsForRun(activeRun?.id)}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 shadow-sm transition"
-            title="Inspect Run History & Live Execution Logs"
-          >
-            <History className="h-3.5 w-3.5 text-slate-500" />
-            Run Logs
-          </button>
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={() => openLogsForRun(activeRun?.id)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 shadow-sm transition"
+              title="Inspect Run History & Live Execution Logs"
+            >
+              <History className="h-3.5 w-3.5 text-slate-500" />
+              Run Logs
+            </button>
+          )}
 
-          <button
-            type="button"
-            onClick={() => void handleRunDiscovery(false)}
-            disabled={isRunning || (dailyApiLimit >= 0 && (remainingCredits ?? 0) < 5)}
-            className={cn(
-              "inline-flex items-center gap-2 rounded-lg px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition",
-              isRunning || (dailyApiLimit >= 0 && (remainingCredits ?? 0) < 5)
-                ? "bg-indigo-400 cursor-not-allowed"
-                : "bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800"
-            )}
-          >
-            {isRunning ? (
-              <>
-                <Loader2 className="h-4 w-4 animate-spin" />
-                Running Pipeline...
-              </>
-            ) : (
-              <>
-                <Sparkles className="h-4 w-4" />
-                Discover & Enrich Leads
-              </>
-            )}
-          </button>
+          {isRunning && activeRun ? (
+            <button
+              type="button"
+              disabled={isCancelling}
+              onClick={() => void cancelActiveRun(activeRun.id)}
+              className={cn(
+                "inline-flex items-center gap-2 rounded-lg border px-4 py-2.5 text-sm font-semibold shadow-sm transition",
+                isCancelling
+                  ? "border-rose-300 bg-rose-100 text-rose-500 cursor-not-allowed"
+                  : "border-rose-600 bg-rose-600 text-white hover:bg-rose-700 active:bg-rose-800"
+              )}
+            >
+              {isCancelling ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  Cancelling...
+                </>
+              ) : (
+                <>
+                  <Square className="h-3.5 w-3.5 fill-current" />
+                  Cancel Run
+                </>
+              )}
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => void handleRunDiscovery(false)}
+              disabled={dailyApiLimit >= 0 && (remainingCredits ?? 0) < 5}
+              className={cn(
+                "inline-flex items-center gap-2 rounded-lg px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition",
+                dailyApiLimit >= 0 && (remainingCredits ?? 0) < 5
+                  ? "bg-indigo-400 cursor-not-allowed"
+                  : "bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800"
+              )}
+            >
+              <Sparkles className="h-4 w-4" />
+              Discover &amp; Enrich Leads
+            </button>
+          )}
         </div>
       </div>
 
-      {missingKeys.length > 0 && (
+      {isAdmin && missingKeys.length > 0 && (
         <div className="mt-4 flex items-start gap-2.5 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-800">
           <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600 mt-0.5" />
           <div>
@@ -465,22 +502,24 @@ export function DiscoveryPanel({
           </div>
         )}
 
-        <div className="ml-auto space-y-1 text-right">
-          <div className="flex items-center justify-end gap-1 text-[11px] font-semibold uppercase tracking-wide text-slate-600">
-            <IndianRupee className="h-3.5 w-3.5 text-emerald-600" />
-            Batch Target &amp; Budget Cap
+        {isAdmin && (
+          <div className="ml-auto space-y-1 text-right">
+            <div className="flex items-center justify-end gap-1 text-[11px] font-semibold uppercase tracking-wide text-slate-600">
+              <IndianRupee className="h-3.5 w-3.5 text-emerald-600" />
+              Batch Target &amp; Budget Cap
+            </div>
+            <div className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800">
+              <span>{targetLeadsPerRun} Leads / Run</span>
+              <span className="text-slate-300">•</span>
+              <span className="font-normal text-slate-600">
+                {perPortalShare}/portal ({formatInrFromUsd(1.0)} cap)
+              </span>
+            </div>
           </div>
-          <div className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800">
-            <span>{targetLeadsPerRun} Leads / Run</span>
-            <span className="text-slate-300">•</span>
-            <span className="font-normal text-slate-600">
-              {perPortalShare}/portal ({formatInrFromUsd(1.0)} cap)
-            </span>
-          </div>
-        </div>
+        )}
       </div>
 
-      {/* Live Progress Bar + Queue Polling Status */}
+      {/* Live Progress Bar + Role-Based Execution View */}
       {(isRunning || activeRun || errorMsg) && (
         <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-3">
           <div className="space-y-1.5">
@@ -488,15 +527,21 @@ export function DiscoveryPanel({
               <div className="flex items-center gap-2 font-semibold text-slate-800">
                 {isRunning ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-600" />
+                ) : isCancelled ? (
+                  <XCircle className="h-3.5 w-3.5 text-amber-600" />
                 ) : errorMsg ? (
                   <AlertTriangle className="h-3.5 w-3.5 text-rose-600" />
                 ) : (
                   <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
                 )}
                 <span>
-                  {errorMsg ||
-                    activeRun?.statusMessage ||
-                    "Initializing search run..."}
+                  {isCancelling
+                    ? "Cancelling run..."
+                    : isAdmin
+                    ? errorMsg ||
+                      activeRun?.statusMessage ||
+                      "Initializing search run..."
+                    : errorMsg || currentGenericStage || "Initializing search..."}
                 </span>
                 {isCachedHit && (
                   <button
@@ -514,10 +559,23 @@ export function DiscoveryPanel({
                   <Clock className="h-3 w-3 text-slate-400" />
                   {formatElapsed(elapsedSec)}
                 </span>
-                <span className="font-semibold text-indigo-700">
-                  {errorMsg ? "Failed" : `${progressPercent}%`}
+                <span
+                  className={cn(
+                    "font-semibold",
+                    isCancelled
+                      ? "text-amber-700"
+                      : errorMsg
+                      ? "text-rose-700"
+                      : "text-indigo-700"
+                  )}
+                >
+                  {isCancelled
+                    ? "Cancelled"
+                    : errorMsg
+                    ? "Failed"
+                    : `${progressPercent}%`}
                 </span>
-                {activeRun && (
+                {isAdmin && activeRun && (
                   <button
                     type="button"
                     onClick={() => openLogsForRun(activeRun.id)}
@@ -534,7 +592,9 @@ export function DiscoveryPanel({
               <div
                 className={cn(
                   "h-full rounded-full transition-all duration-500 ease-out",
-                  errorMsg
+                  isCancelled
+                    ? "bg-amber-500"
+                    : errorMsg
                     ? "bg-rose-500"
                     : isCompleted
                     ? "bg-emerald-500"
@@ -545,100 +605,168 @@ export function DiscoveryPanel({
             </div>
           </div>
 
-          {/* 4-Stage Stepper */}
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-            {PIPELINE_STEPS.map((step, idx) => {
-              const done =
-                isCompleted || (activeIdx !== -1 && idx < activeIdx);
-              const current =
-                !isCompleted && !errorMsg && activeRun?.status === step.key;
+          {isAdmin ? (
+            <>
+              {/* Admin 4-Stage Stepper */}
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                {PIPELINE_STEPS.map((step, idx) => {
+                  const done =
+                    isCompleted || (activeIdx !== -1 && idx < activeIdx);
+                  const current =
+                    !isCompleted &&
+                    !isCancelled &&
+                    !errorMsg &&
+                    activeRun?.status === step.key;
 
-              return (
-                <div
-                  key={step.key}
-                  className={cn(
-                    "flex items-center gap-2 rounded-md border px-2.5 py-2 text-xs font-medium transition",
-                    done
-                      ? "border-emerald-200 bg-emerald-50 text-emerald-800"
-                      : current
-                      ? "border-indigo-300 bg-white text-indigo-700 shadow-sm"
-                      : "border-slate-200 bg-white/60 text-slate-400"
-                  )}
-                >
-                  {done ? (
-                    <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
-                  ) : current ? (
-                    <Loader2 className="h-4 w-4 shrink-0 animate-spin text-indigo-600" />
-                  ) : (
-                    <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full border border-slate-300 text-[10px]">
-                      {idx + 1}
-                    </span>
-                  )}
-                  <span className="truncate">{step.label}</span>
-                </div>
-              );
-            })}
-          </div>
-
-          {activeRun && (
-            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-slate-600">
-              <span>
-                Run ID: {activeRun.id.slice(0, 8)} • Window:{" "}
-                {activeRun.dateFilterType.replace(/_/g, " ")}
-              </span>
-              <div className="flex flex-wrap items-center gap-3">
-                <span>Signals: {activeRun.jobsFound}</span>
-                <span>
-                  Consultancies filtered: {activeRun.consultanciesFiltered}
-                </span>
-                <span>New companies: {activeRun.companiesUpserted}</span>
-                <span>Enriched: {activeRun.companiesEnriched}</span>
+                  return (
+                    <div
+                      key={step.key}
+                      className={cn(
+                        "flex items-center gap-2 rounded-md border px-2.5 py-2 text-xs font-medium transition",
+                        done
+                          ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                          : current
+                          ? "border-indigo-300 bg-white text-indigo-700 shadow-sm"
+                          : "border-slate-200 bg-white/60 text-slate-400"
+                      )}
+                    >
+                      {done ? (
+                        <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+                      ) : current ? (
+                        <Loader2 className="h-4 w-4 shrink-0 animate-spin text-indigo-600" />
+                      ) : (
+                        <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full border border-slate-300 text-[10px]">
+                          {idx + 1}
+                        </span>
+                      )}
+                      <span className="truncate">{step.label}</span>
+                    </div>
+                  );
+                })}
               </div>
-            </div>
-          )}
 
-          {activityLog.length > 0 && (
-            <div className="rounded-lg border border-slate-200 bg-slate-900 p-3 text-slate-200">
-              <div className="mb-1.5 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                <span className="inline-flex items-center gap-1.5">
-                  <Activity className="h-3 w-3 text-emerald-400" />
-                  Background Worker Activity
-                </span>
-                <span>BullMQ + Redis</span>
-              </div>
-              <div
-                ref={logContainerRef}
-                className="max-h-28 space-y-1 overflow-y-auto font-mono text-[11px]"
-              >
-                {activityLog.map((entry) => (
-                  <div key={entry.id} className="flex items-start gap-2">
-                    <span className="shrink-0 text-slate-500">
-                      [{entry.time}]
+              {activeRun && (
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-slate-600">
+                  <span>
+                    Run ID: {activeRun.id.slice(0, 8)} • Window:{" "}
+                    {activeRun.dateFilterType.replace(/_/g, " ")}
+                  </span>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <span>Signals: {activeRun.jobsFound}</span>
+                    <span>
+                      Consultancies filtered: {activeRun.consultanciesFiltered}
                     </span>
-                    <span className="text-slate-100">{entry.text}</span>
+                    <span>New companies: {activeRun.companiesUpserted}</span>
+                    <span>Enriched: {activeRun.companiesEnriched}</span>
                   </div>
-                ))}
-              </div>
-            </div>
-          )}
+                </div>
+              )}
 
-          {activeRun && activeRun.warnings.length > 0 && (
-            <div className="rounded border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-800">
-              {activeRun.warnings.map((w, idx) => (
-                <div key={idx}>• {w}</div>
-              ))}
+              {activityLog.length > 0 && (
+                <div className="rounded-lg border border-slate-200 bg-slate-900 p-3 text-slate-200">
+                  <div className="mb-1.5 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                    <span className="inline-flex items-center gap-1.5">
+                      <Activity className="h-3 w-3 text-emerald-400" />
+                      Background Worker Activity
+                    </span>
+                    <span>BullMQ + Redis</span>
+                  </div>
+                  <div
+                    ref={logContainerRef}
+                    className="max-h-28 space-y-1 overflow-y-auto font-mono text-[11px]"
+                  >
+                    {activityLog.map((entry) => (
+                      <div key={entry.id} className="flex items-start gap-2">
+                        <span className="shrink-0 text-slate-500">
+                          [{entry.time}]
+                        </span>
+                        <span className="text-slate-100">{entry.text}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {activeRun && activeRun.warnings.length > 0 && (
+                <div className="rounded border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-800">
+                  {activeRun.warnings.map((w, idx) => (
+                    <div key={idx}>• {w}</div>
+                  ))}
+                </div>
+              )}
+            </>
+          ) : (
+            /* Non-Admin Generic 6-Step Progress View (zero provider/cost telemetry) */
+            <div className="space-y-2.5">
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
+                {USER_PROGRESS_STEPS.map((step, idx) => {
+                  const done =
+                    isCompleted ||
+                    (!isCancelled &&
+                      activeGenericStepIdx !== -1 &&
+                      idx < activeGenericStepIdx);
+                  const current =
+                    !isCompleted &&
+                    !isCancelled &&
+                    !errorMsg &&
+                    (activeGenericStepIdx === idx ||
+                      (activeGenericStepIdx === -1 && idx === 0));
+
+                  return (
+                    <div
+                      key={step.label}
+                      className={cn(
+                        "flex items-center gap-2 rounded-md border px-2.5 py-2 text-[11px] font-medium transition",
+                        done
+                          ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                          : current
+                          ? "border-indigo-300 bg-white text-indigo-700 shadow-sm"
+                          : "border-slate-200 bg-white/60 text-slate-400"
+                      )}
+                    >
+                      {done ? (
+                        <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                      ) : current ? (
+                        <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-indigo-600" />
+                      ) : (
+                        <span className="flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-full border border-slate-300 text-[9px]">
+                          {idx + 1}
+                        </span>
+                      )}
+                      <span className="truncate">{step.label}</span>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {activeRun && (
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
+                  <span>
+                    Stage:{" "}
+                    <strong className="text-slate-800">
+                      {isCancelled ? "Cancelled" : currentGenericStage}
+                    </strong>
+                  </span>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <span>New companies: {activeRun.companiesUpserted}</span>
+                    <span>Enriched: {activeRun.companiesEnriched}</span>
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>
       )}
 
-      <ExecutionLogsDrawer
-        isOpen={logsDrawerOpen}
-        runId={viewedRunId}
-        initialRun={activeRun && viewedRunId === activeRun.id ? activeRun : null}
-        onClose={() => setLogsDrawerOpen(false)}
-        onSelectRunId={(id) => setViewedRunId(id)}
-      />
+      {isAdmin && (
+        <ExecutionLogsDrawer
+          isOpen={logsDrawerOpen}
+          runId={viewedRunId}
+          initialRun={activeRun && viewedRunId === activeRun.id ? activeRun : null}
+          onClose={() => setLogsDrawerOpen(false)}
+          onSelectRunId={(id) => setViewedRunId(id)}
+        />
+      )}
     </section>
   );
 }

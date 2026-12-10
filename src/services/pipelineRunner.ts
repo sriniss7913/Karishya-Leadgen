@@ -11,19 +11,22 @@ import {
 import { uploadBufferToS3 } from "@/services/s3StorageService";
 import { appendRunLog } from "@/services/runLogger";
 import { getPipelineConfig } from "@/lib/settings";
+import { RunCancelledError, throwIfRunCancelled } from "@/lib/cancellation";
+import { GENERIC_STAGE_LABELS } from "@/lib/runSanitizer";
 import { formatInrFromUsd } from "@/lib/utils";
 
 /**
  * Executes a SearchRun end-to-end (Apollo NEVER runs automatically):
  * 1. Multi-portal Apify job scrape & S3 raw dataset archival (10% -> 30%)
- * 2. AI filtering & deduplication via gemini-3.5-flash-lite (30% -> 45%)
- * 3. Steps 1-3 free/Gemini-grounded contact discovery (45% -> 65%)
- * 4. Step 4 strict paid Apify Profile Enricher gate ($0.05 cap, skipped if email/phone already found) (65% -> 90%)
- * 5. Complete (100%)
+ * 2. AI filtering & deduplication via gemini-3.5-flash-lite (50%)
+ * 3. Steps 1-3 free/Gemini-grounded contact discovery (70%)
+ * 4. Step 4 strict paid Apify Profile Enricher gate (90%)
+ * 5. Complete (100%) / Cancelled
  */
 export async function executeSearchRun(
   searchRunId: string,
-  model?: string
+  model?: string,
+  signal?: AbortSignal
 ): Promise<void> {
   const run = await prisma.searchRun.findUnique({
     where: { id: searchRunId },
@@ -33,18 +36,25 @@ export async function executeSearchRun(
     throw new Error(`SearchRun not found: ${searchRunId}`);
   }
 
+  if (run.status === SearchRunStatus.CANCELLED || signal?.aborted) {
+    throw new RunCancelledError("Cancelled by user");
+  }
+
   const allWarnings: string[] = [];
   const pipelineConfig = await getPipelineConfig();
   const TARGET_NET_NEW_COMPANIES = pipelineConfig.targetLeadsPerRun;
   const MAX_SCRAPE_ROUNDS = 4;
 
   try {
-    // Stage 1: Multi-Portal Job Scrape + Multi-Round Catch-Up Loop (10% -> 45%)
+    await throwIfRunCancelled(run.id, signal);
+
+    // Stage 1A: Multi-Portal Job Scrape via Apify (10% -> 30%)
     await prisma.searchRun.update({
       where: { id: run.id },
       data: {
         status: SearchRunStatus.SCRAPING_PORTALS,
         progressPercent: 10,
+        currentStage: GENERIC_STAGE_LABELS.INITIALIZING,
         statusMessage: `Extracting ${run.portals.join(", ")} job postings via Apify (${run.dateFilterType.replace(/_/g, " ")})...`,
       },
     });
@@ -91,22 +101,28 @@ export async function executeSearchRun(
     let totalApifyCostUsd = 0;
 
     for (let round = 1; round <= MAX_SCRAPE_ROUNDS; round++) {
+      await throwIfRunCancelled(run.id, signal);
       const remainingTarget = TARGET_NET_NEW_COMPANIES - totalCompaniesUpserted;
       if (remainingTarget <= 0) break;
 
+      await prisma.searchRun.update({
+        where: { id: run.id },
+        data: {
+          status: SearchRunStatus.SCRAPING_PORTALS,
+          progressPercent: round === 1 ? 30 : Math.min(40, 28 + round * 3),
+          currentStage: GENERIC_STAGE_LABELS.SCRAPING,
+          jobsFound: totalJobsFound,
+          consultanciesFiltered: totalConsultanciesFiltered,
+          companiesUpserted: totalCompaniesUpserted,
+          ...(round > 1
+            ? {
+                statusMessage: `Catch-up Round ${round}: fetched ${totalCompaniesUpserted}/${TARGET_NET_NEW_COMPANIES} unique companies so far — querying next role batch...`,
+              }
+            : {}),
+        },
+      });
+
       if (round > 1) {
-        const roundPct = Math.min(38, 15 + (round - 1) * 7);
-        await prisma.searchRun.update({
-          where: { id: run.id },
-          data: {
-            status: SearchRunStatus.SCRAPING_PORTALS,
-            progressPercent: roundPct,
-            jobsFound: totalJobsFound,
-            consultanciesFiltered: totalConsultanciesFiltered,
-            companiesUpserted: totalCompaniesUpserted,
-            statusMessage: `Catch-up Round ${round}: fetched ${totalCompaniesUpserted}/${TARGET_NET_NEW_COMPANIES} unique companies so far — querying next role batch...`,
-          },
-        });
         await appendRunLog(run.id, {
           level: "INFO",
           source: "APIFY",
@@ -134,7 +150,10 @@ export async function executeSearchRun(
         excludeRoles: Array.from(usedRoles),
         roundNumber: round,
         perActorRawLimit: pipelineConfig.perActorRawLimit,
+        signal,
       });
+
+      await throwIfRunCancelled(run.id, signal);
 
       for (const r of apifyResult.sampledRoles) {
         usedRoles.add(r);
@@ -158,7 +177,8 @@ export async function executeSearchRun(
         where: { id: run.id },
         data: {
           status: SearchRunStatus.AI_FILTERING,
-          progressPercent: Math.min(42, 24 + round * 4),
+          progressPercent: 50,
+          currentStage: GENERIC_STAGE_LABELS.FILTERING,
           jobsFound: totalJobsFound,
           statusMessage:
             apifyResult.jobs.length > 0
@@ -286,12 +306,15 @@ export async function executeSearchRun(
     let companiesEnriched = 0;
 
     if (totalLeads > 0) {
-      // Stage 2: Steps 1-3 Free & Gemini Web Search Contact Discovery (45% -> 65%)
+      await throwIfRunCancelled(run.id, signal);
+
+      // Stage 2: Steps 1-3 Free & Gemini Web Search Contact Discovery (70%)
       await prisma.searchRun.update({
         where: { id: run.id },
         data: {
           status: SearchRunStatus.ENRICHING_CONTACTS,
-          progressPercent: 45,
+          progressPercent: 60,
+          currentStage: GENERIC_STAGE_LABELS.TIER1,
           consultanciesFiltered: totalConsultanciesFiltered,
           companiesUpserted: totalCompaniesUpserted,
           statusMessage: `Running poster capture, website/MX crawl & Gemini Web Search for ${totalLeads} lead(s)...`,
@@ -299,6 +322,7 @@ export async function executeSearchRun(
       });
 
       for (let i = 0; i < totalLeads; i++) {
+        await throwIfRunCancelled(run.id, signal);
         const leadId = touchedLeadIds[i];
         try {
           await runTier1ContactDiscovery(leadId, run.id);
@@ -310,21 +334,25 @@ export async function executeSearchRun(
           );
         }
 
-        const pct = Math.round(45 + ((i + 1) / totalLeads) * 20);
+        const pct = Math.round(60 + ((i + 1) / totalLeads) * 15);
         await prisma.searchRun.update({
           where: { id: run.id },
           data: {
             progressPercent: pct,
+            currentStage: GENERIC_STAGE_LABELS.TIER1,
             statusMessage: `Steps 1-3 completed ${i + 1}/${totalLeads} companies...`,
           },
         });
       }
 
-      // Stage 3: Step 4 Strict Paid Apify Profile Gate (skipped if Steps 1-3 found email/phone) (65% -> 90%)
+      await throwIfRunCancelled(run.id, signal);
+
+      // Stage 3: Step 4 Strict Paid Apify Profile Gate (90%)
       await prisma.searchRun.update({
         where: { id: run.id },
         data: {
-          progressPercent: 65,
+          progressPercent: 80,
+          currentStage: GENERIC_STAGE_LABELS.TIER2,
           statusMessage: `Running strict LinkedIn Profile gate (skipped when email/phone exists) for ${totalLeads} lead(s)...`,
         },
       });
@@ -334,6 +362,7 @@ export async function executeSearchRun(
       let step4TriggeredCount = 0;
 
       for (let i = 0; i < totalLeads; i++) {
+        await throwIfRunCancelled(run.id, signal);
         const leadId = touchedLeadIds[i];
         try {
           const step4Res = await runTier2ApifyProfileEnrichment(
@@ -361,17 +390,20 @@ export async function executeSearchRun(
           );
         }
 
-        const pct = Math.round(65 + ((i + 1) / totalLeads) * 25);
+        const pct = Math.round(80 + ((i + 1) / totalLeads) * 15);
         await prisma.searchRun.update({
           where: { id: run.id },
           data: {
             progressPercent: pct,
+            currentStage: GENERIC_STAGE_LABELS.TIER2,
             companiesEnriched,
             statusMessage: `Step 4 evaluated ${i + 1}/${totalLeads} companies (${companiesEnriched} with verified contact)...`,
           },
         });
       }
     }
+
+    await throwIfRunCancelled(run.id, signal);
 
     const finalMessage = `Completed (${run.industryDomain}): ${totalJobsFound} signals, ${totalCompaniesUpserted} new companies (${totalDuplicatesSkipped} duplicate jobs skipped), ${companiesEnriched}/${totalLeads} with direct contact, ${totalConsultanciesFiltered} consultancies filtered.`;
 
@@ -406,6 +438,7 @@ export async function executeSearchRun(
       data: {
         status: SearchRunStatus.COMPLETED,
         progressPercent: 100,
+        currentStage: GENERIC_STAGE_LABELS.COMPLETED,
         jobsFound: totalJobsFound,
         consultanciesFiltered: totalConsultanciesFiltered,
         companiesUpserted: totalCompaniesUpserted,
@@ -447,12 +480,33 @@ export async function executeSearchRun(
       });
     }
   } catch (err) {
+    if (err instanceof RunCancelledError || signal?.aborted) {
+      await prisma.searchRun.update({
+        where: { id: run.id },
+        data: {
+          status: SearchRunStatus.CANCELLED,
+          currentStage: GENERIC_STAGE_LABELS.CANCELLED,
+          statusMessage: "Cancelled by user.",
+          completedAt: new Date(),
+        },
+      });
+      await appendRunLog(run.id, {
+        level: "WARN",
+        source: "DB_SAVE",
+        message: "[PIPELINE] Run cancelled by user",
+      });
+      throw err instanceof RunCancelledError
+        ? err
+        : new RunCancelledError("Cancelled by user");
+    }
+
     const errorMessage =
       err instanceof Error ? err.message : "Pipeline execution failed.";
     await prisma.searchRun.update({
       where: { id: run.id },
       data: {
         status: SearchRunStatus.FAILED,
+        currentStage: GENERIC_STAGE_LABELS.FAILED,
         errorMessage,
         warnings: allWarnings,
         statusMessage: `Failed: ${errorMessage}`,
