@@ -12,16 +12,16 @@ import {
   type PortalQueryPlan,
 } from "@/config/domainRoleExpansions";
 import { normalizeIndianPhone } from "@/lib/normalize";
+import {
+  DEFAULT_PIPELINE_CONFIG,
+  type PerActorRawLimitMap,
+} from "@/lib/settings";
 import { PORTAL_OPTIONS, formatInrFromUsd } from "@/lib/utils";
 import { recordApiUsage, recordAppLog } from "@/lib/telemetry";
 import { resolveCanonicalDomain } from "@/lib/industryDomains";
 import { appendRunLog } from "@/services/runLogger";
 
 const MAX_OVERSAMPLED_JOBS_FOR_QUALIFICATION = 600;
-const LINKEDIN_PER_URL_LIMIT = 100; // 2 URLs * 100 = 200 raw
-const LINKEDIN_READ_LIMIT = 220;
-const NAUKRI_PER_QUERY_LIMIT = 150; // 2 parallel queries * 150 = 300 raw
-const PORTAL_OVERSAMPLED_LIMIT = 80;
 
 export interface ApifyJobItem {
   companyName: string;
@@ -56,6 +56,7 @@ export interface ApifyExtractionParams {
   searchRunId?: string;
   excludeRoles?: string[];
   roundNumber?: number;
+  perActorRawLimit?: PerActorRawLimitMap;
 }
 
 export interface ApifyExtractionResult {
@@ -408,8 +409,9 @@ function buildActorInputForPortal(
   portal: string,
   params: ApifyExtractionParams,
   window: DateWindow,
-  queryPlan: PortalQueryPlan
-): { actorId: string; input: Record<string, unknown> } {
+  queryPlan: PortalQueryPlan,
+  actorLimits: PerActorRawLimitMap
+): { actorId: string; input: Record<string, unknown>; readLimit: number } {
   const cappedLocations = (
     params.locations.length > 0 ? params.locations : ["India"]
   ).slice(0, 3);
@@ -417,7 +419,6 @@ function buildActorInputForPortal(
 
   if (portal === "LinkedIn") {
     const fTpr = mapLinkedInFpr(params.dateFilterType, window.daysBack);
-    // Pass all 8 sampled roles across 2 LinkedIn Boolean OR URLs with limitPerSource: 100 (200 raw).
     const queries = queryPlan.linkedinBooleanQueries.slice(0, 2);
     const urls = queries.map((booleanQuery, idx) => {
       const loc = cappedLocations[idx % cappedLocations.length];
@@ -425,11 +426,17 @@ function buildActorInputForPortal(
         booleanQuery
       )}&location=${encodeURIComponent(loc)}&f_TPR=${fTpr}`;
     });
+    const perUrlLimit = Math.max(
+      1,
+      Math.ceil(actorLimits.linkedin / Math.max(1, urls.length))
+    );
+    // Explicitly omit proxy/proxyConfiguration and set scrapeCompany: false
     return {
       actorId: DEFAULT_ACTORS.LinkedIn,
+      readLimit: actorLimits.linkedin,
       input: {
         urls,
-        limitPerSource: LINKEDIN_PER_URL_LIMIT,
+        limitPerSource: perUrlLimit,
         scrapeCompany: false,
       },
     };
@@ -445,12 +452,17 @@ function buildActorInputForPortal(
         cappedLocations[idx % cappedLocations.length]
       )}&fromage=${fromAge}&sort=date`,
     }));
+    const perSearchLimit = Math.max(
+      1,
+      Math.ceil(actorLimits.indeed / Math.max(1, startUrls.length))
+    );
     return {
       actorId: DEFAULT_ACTORS.Indeed,
+      readLimit: actorLimits.indeed,
       input: {
         startUrls,
         country: "IN",
-        maxItemsPerSearch: PORTAL_OVERSAMPLED_LIMIT,
+        maxItemsPerSearch: perSearchLimit,
         parseCompanyDetails: false,
         saveOnlyUniqueItems: true,
       },
@@ -466,12 +478,13 @@ function buildActorInputForPortal(
     const jobAge = mapNaukriShineAge(params.dateFilterType, window.daysBack);
     return {
       actorId: DEFAULT_ACTORS.Naukri,
+      readLimit: actorLimits.naukri,
       input: {
         keyword: portalRolesQuery,
         location: primaryLocation,
         jobAge: String(jobAge),
         sort: "date",
-        maxResultsPerQuery: NAUKRI_PER_QUERY_LIMIT,
+        maxResultsPerQuery: actorLimits.naukri,
       },
     };
   }
@@ -480,6 +493,7 @@ function buildActorInputForPortal(
   const shineAge = mapNaukriShineAge(params.dateFilterType, window.daysBack);
   return {
     actorId: DEFAULT_ACTORS.Shine,
+    readLimit: actorLimits.shine,
     input: {
       keyword: portalRolesQuery,
       location: primaryLocation,
@@ -487,7 +501,7 @@ function buildActorInputForPortal(
       freshness: String(shineAge),
       sort: "date",
       boards: ["shine"],
-      maxItemsPerBoard: PORTAL_OVERSAMPLED_LIMIT,
+      maxItemsPerBoard: actorLimits.shine,
       dedupe: true,
     },
   };
@@ -496,8 +510,14 @@ function buildActorInputForPortal(
 function buildNaukriInputs(
   params: ApifyExtractionParams,
   window: DateWindow,
-  queryPlan: PortalQueryPlan
-): Array<{ actorId: string; input: Record<string, unknown>; label: string }> {
+  queryPlan: PortalQueryPlan,
+  naukriRawLimit: number
+): Array<{
+  actorId: string;
+  input: Record<string, unknown>;
+  label: string;
+  perQueryLimit: number;
+}> {
   const cappedLocations = (
     params.locations.length > 0 ? params.locations : ["India"]
   ).slice(0, 3);
@@ -511,25 +531,30 @@ function buildNaukriInputs(
     chunks.push(allRoles);
   }
 
-  return chunks
-    .filter((c) => c.length > 0)
-    .map((rolesSlice, idx) => {
-      const keyword = rolesSlice
-        .map((r) => (r.includes(" ") ? `"${r}"` : r))
-        .join(" OR ");
-      const loc = cappedLocations[idx % cappedLocations.length] || "India";
-      return {
-        actorId: DEFAULT_ACTORS.Naukri,
-        label: `Naukri Query #${idx + 1}`,
-        input: {
-          keyword,
-          location: loc,
-          jobAge: String(jobAge),
-          sort: "date",
-          maxResultsPerQuery: NAUKRI_PER_QUERY_LIMIT,
-        },
-      };
-    });
+  const validChunks = chunks.filter((c) => c.length > 0);
+  const perQueryLimit = Math.max(
+    1,
+    Math.ceil(naukriRawLimit / Math.max(1, validChunks.length))
+  );
+
+  return validChunks.map((rolesSlice, idx) => {
+    const keyword = rolesSlice
+      .map((r) => (r.includes(" ") ? `"${r}"` : r))
+      .join(" OR ");
+    const loc = cappedLocations[idx % cappedLocations.length] || "India";
+    return {
+      actorId: DEFAULT_ACTORS.Naukri,
+      label: `Naukri Query #${idx + 1}`,
+      perQueryLimit,
+      input: {
+        keyword,
+        location: loc,
+        jobAge: String(jobAge),
+        sort: "date",
+        maxResultsPerQuery: perQueryLimit,
+      },
+    };
+  });
 }
 
 /**
@@ -665,6 +690,8 @@ export async function extractJobsViaApify(
 
   const maxChargeUsd = params.maxChargeUsd ?? 1.0;
   const fallbackLocation = params.locations.join(", ") || "India";
+  const actorLimits =
+    params.perActorRawLimit ?? DEFAULT_PIPELINE_CONFIG.perActorRawLimit;
 
   const portalResults = await Promise.allSettled(
     portals.map(async (portal) => {
@@ -676,20 +703,23 @@ export async function extractJobsViaApify(
 
       try {
         if (portal === "Naukri") {
-          const naukriTasks = buildNaukriInputs(params, window, queryPlan);
+          const naukriTasks = buildNaukriInputs(
+            params,
+            window,
+            queryPlan,
+            actorLimits.naukri
+          );
           primaryActorId = naukriTasks[0]?.actorId || DEFAULT_ACTORS.Naukri;
 
           await appendRunLog(params.searchRunId, {
             level: "INFO",
             source: "APIFY",
-            message: `${roundLabel}Starting ${naukriTasks.length} parallel Naukri query run(s) (${primaryActorId}) for 8 roles (limit=${NAUKRI_PER_QUERY_LIMIT}/query, up to ${
-              naukriTasks.length * NAUKRI_PER_QUERY_LIMIT
-            } raw).`,
+            message: `${roundLabel}Starting ${naukriTasks.length} parallel Naukri query run(s) (${primaryActorId}) (rawLimit=${actorLimits.naukri}, ${naukriTasks[0]?.perQueryLimit ?? actorLimits.naukri}/query).`,
             meta: {
               portal,
               actorId: primaryActorId,
               queriesCount: naukriTasks.length,
-              maxResultsPerQuery: NAUKRI_PER_QUERY_LIMIT,
+              rawLimit: actorLimits.naukri,
               inputs: naukriTasks.map((t) => t.input),
             },
           });
@@ -711,7 +741,7 @@ export async function extractJobsViaApify(
               if (run?.defaultDatasetId) {
                 const listed = await client
                   .dataset(run.defaultDatasetId)
-                  .listItems({ limit: NAUKRI_PER_QUERY_LIMIT });
+                  .listItems({ limit: task.perQueryLimit });
                 batchItems = listed.items;
               }
               return { runId, cost, batchItems };
@@ -745,38 +775,38 @@ export async function extractJobsViaApify(
               : new Error("All parallel Naukri queries failed.");
           }
 
+          items = items.slice(0, actorLimits.naukri);
           primaryRunId = runIds.join(",");
         } else {
-          const { actorId, input } = buildActorInputForPortal(
+          const { actorId, input, readLimit } = buildActorInputForPortal(
             portal,
             params,
             window,
-            queryPlan
+            queryPlan,
+            actorLimits
           );
           primaryActorId = actorId;
-          const portalReadLimit =
-            portal === "LinkedIn" ? LINKEDIN_READ_LIMIT : PORTAL_OVERSAMPLED_LIMIT;
+          const actorTimeoutSecs = portal === "LinkedIn" ? 300 : 120;
 
           await appendRunLog(params.searchRunId, {
             level: "INFO",
             source: "APIFY",
-            message: `${roundLabel}Starting ${portal} Apify actor (${actorId}) for ${fallbackLocation} (${params.dateFilterType}, limit=${
-              portal === "LinkedIn" ? `${LINKEDIN_PER_URL_LIMIT}/url` : portalReadLimit
-            }).`,
+            message: `${roundLabel}Starting ${portal} Apify actor (${actorId}) for ${fallbackLocation} (${params.dateFilterType}, rawLimit=${readLimit}, timeout=${actorTimeoutSecs}s).`,
             meta: {
               portal,
               actorId,
               location: fallbackLocation,
               timeframe: params.dateFilterType,
-              limit: portalReadLimit,
+              limit: readLimit,
+              timeoutSecs: actorTimeoutSecs,
               input,
             },
           });
 
           const run = await client.actor(actorId).call(input, {
             maxTotalChargeUsd: maxChargeUsd,
-            timeout: 120,
-            waitSecs: 130,
+            timeout: actorTimeoutSecs,
+            waitSecs: actorTimeoutSecs,
             log: null,
           });
 
@@ -828,7 +858,7 @@ export async function extractJobsViaApify(
 
           const listed = await client
             .dataset(run.defaultDatasetId)
-            .listItems({ limit: portalReadLimit });
+            .listItems({ limit: readLimit });
           items = listed.items;
         }
 
@@ -945,7 +975,7 @@ export async function extractJobsViaApify(
               linkedInUnknownDateKept > 0
                 ? ` (${linkedInUnknownDateKept} via LinkedIn f_TPR)`
                 : ""
-            } + ${bufferItems.length} within +3d grace buffer (dropped ${filteredByDateCount} older than buffer${
+            } + ${bufferItems.length} within +1–3d grace buffer (dropped ${filteredByDateCount} older than buffer${
               filteredByRoleCount > 0 ? `, ${filteredByRoleCount} off-role` : ""
             }).`,
             meta: {

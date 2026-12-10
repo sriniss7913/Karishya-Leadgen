@@ -141,7 +141,11 @@ export function normalizeIndianPhone(
   if (uniqueDigitsCount <= 2) {
     return null;
   }
-  if (core10 === "1234567890" || core10 === "9876543210") {
+  if (
+    core10 === "1234567890" ||
+    core10 === "0123456789" ||
+    core10 === "9876543210"
+  ) {
     return null;
   }
 

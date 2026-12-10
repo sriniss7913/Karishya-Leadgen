@@ -4,15 +4,13 @@ import { prisma } from "@/lib/prisma";
 import { computeQueryHash } from "@/lib/dateFilter";
 import { enqueueSearchRun } from "@/lib/queue";
 import { guardApprovedUser } from "@/lib/auth";
-import { getConfiguredGeminiModel } from "@/lib/settings";
+import { getConfiguredGeminiModel, getPipelineConfig } from "@/lib/settings";
 import { recordActivityLog, recordAppLog } from "@/lib/telemetry";
 import { PORTAL_OPTIONS } from "@/lib/utils";
 import { resolveCanonicalDomain } from "@/lib/industryDomains";
 import { enforceApiQuota, quotaErrorResponse } from "@/lib/quota";
 
 export const dynamic = "force-dynamic";
-
-const TOTAL_LEADS_PER_RUN = 100;
 
 interface RunDiscoveryBody {
   industryDomain?: string;
@@ -113,8 +111,12 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  // Strict 100 leads per search run distributed evenly across selected portals only
-  const jobsPerPortal = Math.max(1, Math.ceil(TOTAL_LEADS_PER_RUN / portals.length));
+  const pipelineConfig = await getPipelineConfig();
+  const targetLeadsPerRun = pipelineConfig.targetLeadsPerRun;
+  const jobsPerPortal = Math.max(
+    1,
+    Math.ceil(targetLeadsPerRun / portals.length)
+  );
   const maxChargeUsd =
     typeof body.maxChargeUsd === "number" && body.maxChargeUsd > 0
       ? Math.min(5, body.maxChargeUsd)
@@ -198,7 +200,7 @@ export async function POST(req: NextRequest) {
         maxChargeUsd,
         status: SearchRunStatus.QUEUED,
         progressPercent: 5,
-        statusMessage: `Queued ${industryDomain} (100 leads across ${portals.join(", ")})...`,
+        statusMessage: `Queued ${industryDomain} (target ${targetLeadsPerRun} leads across ${portals.join(", ")})...`,
       },
     });
 

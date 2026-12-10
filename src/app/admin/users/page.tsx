@@ -28,6 +28,7 @@ import {
 } from "lucide-react";
 import type { PublicUserDTO } from "@/types/auth";
 import { AdminAiEnginePanel } from "@/components/AdminAiEnginePanel";
+import { AdminPipelineConfigPanel } from "@/components/AdminPipelineConfigPanel";
 import { AdminApiStatsPanel } from "@/components/AdminApiStatsPanel";
 import { AdminLogsPanel } from "@/components/AdminLogsPanel";
 import { cn } from "@/lib/utils";
@@ -615,7 +616,7 @@ export default function AdminUsersPage() {
             )}
           >
             <Cpu className="h-3.5 w-3.5" />
-            AI Engine
+            Pipeline &amp; AI Settings
           </button>
 
           <button
@@ -667,7 +668,10 @@ export default function AdminUsersPage() {
         </div>
 
         {adminTab === "ai-engine" ? (
-          <AdminAiEnginePanel />
+          <div className="space-y-6">
+            <AdminPipelineConfigPanel />
+            <AdminAiEnginePanel />
+          </div>
         ) : adminTab === "api-stats" ? (
           <AdminApiStatsPanel />
         ) : adminTab === "logs" ? (

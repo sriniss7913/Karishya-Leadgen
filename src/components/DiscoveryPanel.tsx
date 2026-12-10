@@ -38,6 +38,8 @@ interface DiscoveryPanelProps {
   geminiConfigured: boolean;
   apifyConfigured: boolean;
   apolloConfigured: boolean;
+  targetLeadsPerRun?: number;
+  targetLeadsPerPortal?: number;
   remainingCredits: number | null;
   dailyApiLimit: number;
   onDiscoveryCompleted: (dateFilterType?: DateFilterType) => Promise<void>;
@@ -70,6 +72,8 @@ export function DiscoveryPanel({
   geminiConfigured,
   apifyConfigured,
   apolloConfigured,
+  targetLeadsPerRun = 40,
+  targetLeadsPerPortal = 10,
   remainingCredits,
   dailyApiLimit,
   onDiscoveryCompleted,
@@ -218,7 +222,9 @@ export function DiscoveryPanel({
   const isCompleted = activeRun?.status === "COMPLETED";
   const progressPercent = activeRun?.progressPercent ?? (isRunning ? 5 : 0);
   const perPortalShare =
-    portals.length > 0 ? Math.max(1, Math.ceil(100 / portals.length)) : 100;
+    portals.length > 0
+      ? Math.max(1, Math.ceil(targetLeadsPerRun / portals.length))
+      : targetLeadsPerPortal;
 
   return (
     <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
@@ -234,7 +240,7 @@ export function DiscoveryPanel({
               </h2>
               <span className="inline-flex items-center gap-1 rounded-full bg-indigo-50 px-2.5 py-0.5 text-[11px] font-semibold text-indigo-700 border border-indigo-200">
                 <Sparkles className="h-3 w-3" />
-                100 Leads / Run
+                {targetLeadsPerRun} Leads / Run
               </span>
             </div>
             <p className="text-xs text-slate-500 mt-0.5">
@@ -465,7 +471,7 @@ export function DiscoveryPanel({
             Batch Target &amp; Budget Cap
           </div>
           <div className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800">
-            <span>100 Leads / Run</span>
+            <span>{targetLeadsPerRun} Leads / Run</span>
             <span className="text-slate-300">•</span>
             <span className="font-normal text-slate-600">
               {perPortalShare}/portal ({formatInrFromUsd(1.0)} cap)

@@ -1,3 +1,4 @@
+import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import {
   DEFAULT_GEMINI_MODEL,
@@ -8,6 +9,157 @@ import {
 
 const SYSTEM_SETTING_MODEL_KEY = "active_ai_model";
 const GLOBAL_SETTINGS_ID = "global";
+
+export interface PerActorRawLimitMap {
+  linkedin: number;
+  naukri: number;
+  indeed: number;
+  shine: number;
+  linkedinProfileEnricher: number;
+}
+
+export interface PipelineConfigDTO {
+  targetLeadsPerRun: number;
+  targetLeadsPerPortal: number;
+  perActorRawLimit: PerActorRawLimitMap;
+  updatedBy: string | null;
+  updatedAt: string | null;
+}
+
+export const DEFAULT_PIPELINE_CONFIG: PipelineConfigDTO = {
+  targetLeadsPerRun: 40,
+  targetLeadsPerPortal: 10,
+  perActorRawLimit: {
+    linkedin: 30,
+    naukri: 30,
+    indeed: 30,
+    shine: 30,
+    linkedinProfileEnricher: 10,
+  },
+  updatedBy: null,
+  updatedAt: null,
+};
+
+function clampPositiveInt(val: unknown, fallback: number, max = 500): number {
+  const num =
+    typeof val === "number"
+      ? val
+      : typeof val === "string"
+      ? Number.parseInt(val, 10)
+      : Number.NaN;
+  if (!Number.isFinite(num) || num < 1) return fallback;
+  return Math.min(Math.round(num), max);
+}
+
+function normalizePerActorLimit(raw: unknown): PerActorRawLimitMap {
+  const obj =
+    raw && typeof raw === "object" && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>)
+      : {};
+  return {
+    linkedin: clampPositiveInt(
+      obj.linkedin,
+      DEFAULT_PIPELINE_CONFIG.perActorRawLimit.linkedin
+    ),
+    naukri: clampPositiveInt(
+      obj.naukri,
+      DEFAULT_PIPELINE_CONFIG.perActorRawLimit.naukri
+    ),
+    indeed: clampPositiveInt(
+      obj.indeed,
+      DEFAULT_PIPELINE_CONFIG.perActorRawLimit.indeed
+    ),
+    shine: clampPositiveInt(
+      obj.shine,
+      DEFAULT_PIPELINE_CONFIG.perActorRawLimit.shine
+    ),
+    linkedinProfileEnricher: clampPositiveInt(
+      obj.linkedinProfileEnricher,
+      DEFAULT_PIPELINE_CONFIG.perActorRawLimit.linkedinProfileEnricher,
+      100
+    ),
+  };
+}
+
+export async function getPipelineConfig(): Promise<PipelineConfigDTO> {
+  try {
+    const row = await prisma.pipelineConfig.findUnique({
+      where: { id: GLOBAL_SETTINGS_ID },
+    });
+    if (!row) {
+      return {
+        ...DEFAULT_PIPELINE_CONFIG,
+        perActorRawLimit: { ...DEFAULT_PIPELINE_CONFIG.perActorRawLimit },
+      };
+    }
+    return {
+      targetLeadsPerRun: clampPositiveInt(
+        row.targetLeadsPerRun,
+        DEFAULT_PIPELINE_CONFIG.targetLeadsPerRun
+      ),
+      targetLeadsPerPortal: clampPositiveInt(
+        row.targetLeadsPerPortal,
+        DEFAULT_PIPELINE_CONFIG.targetLeadsPerPortal
+      ),
+      perActorRawLimit: normalizePerActorLimit(row.perActorRawLimit),
+      updatedBy: row.updatedBy ?? null,
+      updatedAt: row.updatedAt ? row.updatedAt.toISOString() : null,
+    };
+  } catch {
+    return {
+      ...DEFAULT_PIPELINE_CONFIG,
+      perActorRawLimit: { ...DEFAULT_PIPELINE_CONFIG.perActorRawLimit },
+    };
+  }
+}
+
+export async function updatePipelineConfig(
+  input: {
+    targetLeadsPerRun?: unknown;
+    targetLeadsPerPortal?: unknown;
+    perActorRawLimit?: Partial<PerActorRawLimitMap>;
+  },
+  adminEmail: string
+): Promise<PipelineConfigDTO> {
+  const current = await getPipelineConfig();
+  const nextTargetLeadsPerRun = clampPositiveInt(
+    input.targetLeadsPerRun,
+    current.targetLeadsPerRun
+  );
+  const nextTargetLeadsPerPortal = clampPositiveInt(
+    input.targetLeadsPerPortal,
+    current.targetLeadsPerPortal
+  );
+  const nextActorLimits = normalizePerActorLimit({
+    ...current.perActorRawLimit,
+    ...(input.perActorRawLimit ?? {}),
+  });
+
+  const saved = await prisma.pipelineConfig.upsert({
+    where: { id: GLOBAL_SETTINGS_ID },
+    update: {
+      targetLeadsPerRun: nextTargetLeadsPerRun,
+      targetLeadsPerPortal: nextTargetLeadsPerPortal,
+      perActorRawLimit: nextActorLimits as unknown as Prisma.InputJsonValue,
+      updatedBy: adminEmail,
+    },
+    create: {
+      id: GLOBAL_SETTINGS_ID,
+      targetLeadsPerRun: nextTargetLeadsPerRun,
+      targetLeadsPerPortal: nextTargetLeadsPerPortal,
+      perActorRawLimit: nextActorLimits as unknown as Prisma.InputJsonValue,
+      updatedBy: adminEmail,
+    },
+  });
+
+  return {
+    targetLeadsPerRun: saved.targetLeadsPerRun,
+    targetLeadsPerPortal: saved.targetLeadsPerPortal,
+    perActorRawLimit: normalizePerActorLimit(saved.perActorRawLimit),
+    updatedBy: saved.updatedBy,
+    updatedAt: saved.updatedAt.toISOString(),
+  };
+}
 
 export interface AppSettingsDTO {
   active_ai_model: GeminiFlashModelId;

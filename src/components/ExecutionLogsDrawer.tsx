@@ -224,6 +224,7 @@ export function ExecutionLogsDrawer({
     let inWindow = runData?.jobsFound ?? 0;
     let directCompanies = 0;
     const savedCompanies = runData?.companiesUpserted ?? 0;
+    let targetLeadsPerRun = 40;
     let totalCostUsd = 0;
 
     for (const entry of logs) {
@@ -243,6 +244,9 @@ export function ExecutionLogsDrawer({
         }
         if (typeof m.directCompaniesCount === "number") {
           directCompanies = m.directCompaniesCount;
+        }
+        if (typeof m.targetLeadsPerRun === "number") {
+          targetLeadsPerRun = m.targetLeadsPerRun;
         }
       }
 
@@ -288,6 +292,7 @@ export function ExecutionLogsDrawer({
       inWindow,
       directCompanies: directCompanies || savedCompanies,
       savedCompanies,
+      targetLeadsPerRun,
       totalCostUsd,
     };
   }, [logs, runData, historyRuns]);
@@ -453,7 +458,7 @@ export function ExecutionLogsDrawer({
               <span className="rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-emerald-300">
                 Saved:{" "}
                 <strong className="text-emerald-200">
-                  {funnelSummary.savedCompanies}/100
+                  {funnelSummary.savedCompanies}/{funnelSummary.targetLeadsPerRun}
                 </strong>
               </span>
             </div>

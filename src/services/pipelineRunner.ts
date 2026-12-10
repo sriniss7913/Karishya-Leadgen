@@ -10,6 +10,7 @@ import {
 } from "@/services/contactEnrichment";
 import { uploadBufferToS3 } from "@/services/s3StorageService";
 import { appendRunLog } from "@/services/runLogger";
+import { getPipelineConfig } from "@/lib/settings";
 import { formatInrFromUsd } from "@/lib/utils";
 
 /**
@@ -33,7 +34,8 @@ export async function executeSearchRun(
   }
 
   const allWarnings: string[] = [];
-  const TARGET_NET_NEW_COMPANIES = 100;
+  const pipelineConfig = await getPipelineConfig();
+  const TARGET_NET_NEW_COMPANIES = pipelineConfig.targetLeadsPerRun;
   const MAX_SCRAPE_ROUNDS = 4;
 
   try {
@@ -50,7 +52,7 @@ export async function executeSearchRun(
     await appendRunLog(run.id, {
       level: "INFO",
       source: "APIFY",
-      message: `Starting SearchRun (${run.industryDomain}) across ${run.portals.join(", ")} for [${run.locations.join(", ")}] (${run.dateFilterType.replace(/_/g, " ")}).`,
+      message: `Starting SearchRun (${run.industryDomain}) across ${run.portals.join(", ")} for [${run.locations.join(", ")}] (${run.dateFilterType.replace(/_/g, " ")}) • Target=${TARGET_NET_NEW_COMPANIES} leads/run (${pipelineConfig.targetLeadsPerPortal}/portal).`,
       meta: {
         industryDomain: run.industryDomain,
         portals: run.portals,
@@ -59,6 +61,11 @@ export async function executeSearchRun(
         dateFilterType: run.dateFilterType,
         jobsPerPortal: run.jobsPerPortal,
         maxChargeUsd: run.maxChargeUsd,
+        activePipelineConfig: {
+          targetLeadsPerRun: pipelineConfig.targetLeadsPerRun,
+          targetLeadsPerPortal: pipelineConfig.targetLeadsPerPortal,
+          perActorRawLimit: pipelineConfig.perActorRawLimit,
+        },
       },
     });
 
@@ -97,7 +104,7 @@ export async function executeSearchRun(
             jobsFound: totalJobsFound,
             consultanciesFiltered: totalConsultanciesFiltered,
             companiesUpserted: totalCompaniesUpserted,
-            statusMessage: `Catch-up Round ${round}: fetched ${totalCompaniesUpserted}/100 unique companies so far — querying next role batch...`,
+            statusMessage: `Catch-up Round ${round}: fetched ${totalCompaniesUpserted}/${TARGET_NET_NEW_COMPANIES} unique companies so far — querying next role batch...`,
           },
         });
         await appendRunLog(run.id, {
@@ -126,6 +133,7 @@ export async function executeSearchRun(
         searchRunId: run.id,
         excludeRoles: Array.from(usedRoles),
         roundNumber: round,
+        perActorRawLimit: pipelineConfig.perActorRawLimit,
       });
 
       for (const r of apifyResult.sampledRoles) {
@@ -256,8 +264,9 @@ export async function executeSearchRun(
     await appendRunLog(run.id, {
       level: "INFO",
       source: "FILTER",
-      message: `Funnel: Raw Scraped: ${totalRawScraped} -> Valid Schema: ${totalValidSchema} -> Within Window (+3d buffer=${totalGraceBuffered}): ${totalJobsFound} -> Non-Consultancy Direct Companies: ${totalDirectCompanies} -> Net-New Unique Saved: ${totalCompaniesUpserted}/100`,
+      message: `Funnel: Raw Scraped: ${totalRawScraped} -> Valid Schema: ${totalValidSchema} -> Within Window (+1–3d buffer=${totalGraceBuffered}): ${totalJobsFound} -> Non-Consultancy Direct Companies: ${totalDirectCompanies} -> Net-New Unique Saved: ${totalCompaniesUpserted}/${TARGET_NET_NEW_COMPANIES}`,
       meta: {
+        targetLeadsPerRun: TARGET_NET_NEW_COMPANIES,
         rawScrapedCount: totalRawScraped,
         validNormalizedCount: totalValidSchema,
         filteredOutByDate: totalFilteredOutByDate,
@@ -320,10 +329,24 @@ export async function executeSearchRun(
         },
       });
 
+      const step4MaxCap =
+        pipelineConfig.perActorRawLimit.linkedinProfileEnricher;
+      let step4TriggeredCount = 0;
+
       for (let i = 0; i < totalLeads; i++) {
         const leadId = touchedLeadIds[i];
         try {
-          const step4Res = await runTier2ApifyProfileEnrichment(leadId, run.id);
+          const step4Res = await runTier2ApifyProfileEnrichment(
+            leadId,
+            run.id,
+            {
+              skipPaidApifyCall: step4TriggeredCount >= step4MaxCap,
+              capLimit: step4MaxCap,
+            }
+          );
+          if (step4Res.didTriggerApify) {
+            step4TriggeredCount += 1;
+          }
           if (step4Res.hasDirectContact) {
             companiesEnriched += 1;
           }

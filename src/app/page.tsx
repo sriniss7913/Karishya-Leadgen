@@ -81,6 +81,8 @@ export default function DashboardPage() {
   const [geminiConfigured, setGeminiConfigured] = useState(true);
   const [apifyConfigured, setApifyConfigured] = useState(true);
   const [apolloConfigured, setApolloConfigured] = useState(true);
+  const [targetLeadsPerRun, setTargetLeadsPerRun] = useState(40);
+  const [targetLeadsPerPortal, setTargetLeadsPerPortal] = useState(10);
   const [dbError, setDbError] = useState<string | null>(null);
 
   // Inbox Filters, Sorting & View Mode
@@ -126,6 +128,14 @@ export default function DashboardPage() {
       setApolloConfigured(Boolean(data.apolloConfigured));
       if (data.model) {
         setSelectedModel(resolveGeminiModel(data.model));
+      }
+      if (data.pipelineConfig) {
+        if (typeof data.pipelineConfig.targetLeadsPerRun === "number") {
+          setTargetLeadsPerRun(data.pipelineConfig.targetLeadsPerRun);
+        }
+        if (typeof data.pipelineConfig.targetLeadsPerPortal === "number") {
+          setTargetLeadsPerPortal(data.pipelineConfig.targetLeadsPerPortal);
+        }
       }
       if (!data.databaseConnected) {
         setDbError("Database connection unavailable. Check PostgreSQL status.");
@@ -582,6 +592,8 @@ export default function DashboardPage() {
               geminiConfigured={geminiConfigured}
               apifyConfigured={apifyConfigured}
               apolloConfigured={apolloConfigured}
+              targetLeadsPerRun={targetLeadsPerRun}
+              targetLeadsPerPortal={targetLeadsPerPortal}
               remainingCredits={currentUser.remaining_credits}
               dailyApiLimit={currentUser.daily_api_limit}
               onDiscoveryCompleted={handleDiscoveryCompleted}

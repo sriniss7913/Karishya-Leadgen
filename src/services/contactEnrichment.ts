@@ -53,6 +53,7 @@ export interface ContactEnrichmentTierResult {
   companyName: string;
   status: ApifyDeepScanStatus;
   skippedTier2: boolean;
+  didTriggerApify?: boolean;
   hasDirectContact: boolean;
   decisionMakersUpdated: number;
   leadScore: number;
@@ -849,7 +850,8 @@ export async function runTier1ContactDiscovery(
  */
 export async function runTier2ApifyProfileEnrichment(
   companyLeadId: string,
-  searchRunId?: string
+  searchRunId?: string,
+  options?: { skipPaidApifyCall?: boolean; capLimit?: number }
 ): Promise<ContactEnrichmentTierResult> {
   const lead = await prisma.companyLead.findUnique({
     where: { id: companyLeadId },
@@ -952,6 +954,42 @@ export async function runTier2ApifyProfileEnrichment(
       companyName: lead.companyName,
       status: ApifyDeepScanStatus.FAILED_OR_EMPTY,
       skippedTier2: true,
+      didTriggerApify: false,
+      hasDirectContact: false,
+      decisionMakersUpdated: 0,
+      leadScore,
+      error: reason,
+    };
+  }
+
+  if (options?.skipPaidApifyCall) {
+    const reason = `Skipped ${APIFY_PROFILE_ACTOR} — reached per-run cap (${
+      options.capLimit ?? 10
+    }). Use manual Retry in drawer if needed.`;
+    await appendRunLog(searchRunId, {
+      level: "WARN",
+      source: "APIFY",
+      message: `${lead.companyName}: ${reason}`,
+      meta: {
+        company: lead.companyName,
+        actor: APIFY_PROFILE_ACTOR,
+        capLimit: options.capLimit,
+      },
+    });
+    await prisma.companyLead.update({
+      where: { id: lead.id },
+      data: {
+        apifyDeepScanStatus: ApifyDeepScanStatus.FAILED_OR_EMPTY,
+        apifyDeepScanError: reason,
+        lastEnrichedAt: new Date(),
+      },
+    });
+    const leadScore = await recalculateCompanyLeadScore(lead.id);
+    return {
+      companyName: lead.companyName,
+      status: ApifyDeepScanStatus.FAILED_OR_EMPTY,
+      skippedTier2: true,
+      didTriggerApify: false,
       hasDirectContact: false,
       decisionMakersUpdated: 0,
       leadScore,
@@ -1131,6 +1169,7 @@ export async function runTier2ApifyProfileEnrichment(
       companyName: lead.companyName,
       status,
       skippedTier2: false,
+      didTriggerApify: true,
       hasDirectContact: foundDirect,
       decisionMakersUpdated,
       leadScore,
@@ -1183,6 +1222,7 @@ export async function runTier2ApifyProfileEnrichment(
       companyName: lead.companyName,
       status: ApifyDeepScanStatus.FAILED_OR_EMPTY,
       skippedTier2: false,
+      didTriggerApify: true,
       hasDirectContact: false,
       decisionMakersUpdated: 0,
       leadScore,
