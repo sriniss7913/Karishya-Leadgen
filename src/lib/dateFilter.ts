@@ -143,6 +143,12 @@ export function parsePostedDate(
 
     const direct = new Date(trimmed);
     if (!Number.isNaN(direct.getTime())) {
+      // Date-only strings (e.g. "2026-12-09") parse to 00:00:00Z, which unfairly fails
+      // rolling 24h checks later in the same/next day. Normalize date-only strings to end of day (capped at now).
+      if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+        const endOfDayMs = direct.getTime() + (23 * 60 * 60 + 59 * 60 + 59) * 1000;
+        return new Date(Math.min(endOfDayMs, Date.now()));
+      }
       return direct;
     }
   }
@@ -152,6 +158,22 @@ export function parsePostedDate(
   }
 
   return null;
+}
+
+/**
+ * Builds a +N day grace buffer window extending startDate backward (default +3 days)
+ * so valid non-duplicate companies scraped from Apify are not wasted.
+ */
+export function resolveGraceDateWindow(
+  window: DateWindow,
+  graceDays = 3
+): DateWindow {
+  const extraMs = Math.max(0, graceDays) * 24 * 60 * 60 * 1000;
+  return {
+    startDate: new Date(window.startDate.getTime() - extraMs),
+    endDate: window.endDate,
+    daysBack: window.daysBack + graceDays,
+  };
 }
 
 /**

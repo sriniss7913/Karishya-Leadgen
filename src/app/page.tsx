@@ -47,7 +47,8 @@ import {
   DEFAULT_GEMINI_MODEL,
   PORTAL_OPTIONS,
   cn,
-  formatPostedShortDate,
+  formatLeadPostedCell,
+  formatScrapedDateTime,
   resolveGeminiModel,
   type GeminiFlashModelId,
 } from "@/lib/utils";
@@ -92,7 +93,7 @@ export default function DashboardPage() {
   const [minScoreFilter, setMinScoreFilter] = useState("0");
   const [postedWithinFilter, setPostedWithinFilter] = useState("ALL");
   const [searchFilter, setSearchFilter] = useState("");
-  const [sortBy, setSortBy] = useState<"score" | "postedAt">("postedAt");
+  const [sortBy, setSortBy] = useState<"score" | "postedAt" | "scrapedAt">("postedAt");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [bulkDeleting, setBulkDeleting] = useState(false);
   const [removingLeadId, setRemovingLeadId] = useState<string | null>(null);
@@ -739,12 +740,15 @@ export default function DashboardPage() {
                     <select
                       value={sortBy}
                       onChange={(e) =>
-                        setSortBy(e.target.value as "score" | "postedAt")
+                        setSortBy(
+                          e.target.value as "score" | "postedAt" | "scrapedAt"
+                        )
                       }
                       className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 focus:border-indigo-500 focus:outline-none"
                       aria-label="Sort leads by"
                     >
                       <option value="postedAt">Sort: Newest Posted</option>
+                      <option value="scrapedAt">Sort: Newest Scraped</option>
                       <option value="score">Sort: Lead Score</option>
                     </select>
                   </div>
@@ -869,7 +873,7 @@ export default function DashboardPage() {
                   <table className="w-full table-fixed border-collapse text-left text-xs">
                     <thead>
                       <tr className="border-b border-slate-200 bg-slate-100/80 text-[11px] font-semibold uppercase tracking-wider text-slate-600">
-                        <th className="w-[4%] border-r border-slate-200 px-3 py-2.5 text-center">
+                        <th className="w-[3.5%] border-r border-slate-200 px-3 py-2.5 text-center">
                           <input
                             type="checkbox"
                             aria-label="Select all visible leads"
@@ -881,25 +885,48 @@ export default function DashboardPage() {
                             className="h-3.5 w-3.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
                           />
                         </th>
-                        <th className="w-[19%] border-r border-slate-200 px-3.5 py-2.5">
+                        <th className="w-[17.5%] border-r border-slate-200 px-3.5 py-2.5">
                           Company
                         </th>
-                        <th className="w-[22%] border-r border-slate-200 px-3.5 py-2.5">
+                        <th className="w-[20%] border-r border-slate-200 px-3.5 py-2.5">
                           Contact &amp; +91 WhatsApp
                         </th>
-                        <th className="w-[15%] border-r border-slate-200 px-3.5 py-2.5">
+                        <th className="w-[14%] border-r border-slate-200 px-3.5 py-2.5">
                           Industry Domain
                         </th>
-                        <th className="w-[12%] border-r border-slate-200 px-3.5 py-2.5">
+                        <th className="w-[10%] border-r border-slate-200 px-3.5 py-2.5">
                           Location
                         </th>
                         <th className="w-[11%] border-r border-slate-200 px-3.5 py-2.5">
-                          Posted Date
+                          <button
+                            type="button"
+                            onClick={() => setSortBy("postedAt")}
+                            className={cn(
+                              "inline-flex items-center gap-1 hover:text-indigo-700",
+                              sortBy === "postedAt" && "text-indigo-700"
+                            )}
+                          >
+                            Posted Date
+                            {sortBy === "postedAt" && <span>↓</span>}
+                          </button>
                         </th>
-                        <th className="w-[9%] border-r border-slate-200 px-3.5 py-2.5">
+                        <th className="w-[10%] border-r border-slate-200 px-3.5 py-2.5">
+                          <button
+                            type="button"
+                            onClick={() => setSortBy("scrapedAt")}
+                            className={cn(
+                              "inline-flex items-center gap-1 hover:text-indigo-700",
+                              sortBy === "scrapedAt" && "text-indigo-700"
+                            )}
+                          >
+                            Scraped Date
+                            {sortBy === "scrapedAt" && <span>↓</span>}
+                          </button>
+                        </th>
+                        <th className="w-[7.5%] border-r border-slate-200 px-3.5 py-2.5">
                           Status
                         </th>
-                        <th className="w-[8%] px-3 py-2.5 text-right">
+                        <th className="w-[6.5%] px-3 py-2.5 text-right">
                           Quick Actions
                         </th>
                       </tr>
@@ -908,7 +935,7 @@ export default function DashboardPage() {
                       {loading ? (
                         <tr>
                           <td
-                            colSpan={8}
+                            colSpan={9}
                             className="px-5 py-12 text-center text-xs text-slate-500"
                           >
                             <Loader2 className="mx-auto mb-2 h-5 w-5 animate-spin text-indigo-600" />
@@ -918,7 +945,7 @@ export default function DashboardPage() {
                       ) : leads.length === 0 ? (
                         <tr>
                           <td
-                            colSpan={8}
+                            colSpan={9}
                             className="px-5 py-12 text-center text-xs text-slate-500"
                           >
                             No hiring companies match your current filters. Try
@@ -953,8 +980,12 @@ export default function DashboardPage() {
                           const primaryLocation =
                             lead.jobSignals[0]?.location || "India";
                           const latestJob = lead.jobSignals[0];
-                          const postedLabel = formatPostedShortDate(
-                            latestJob?.postedAt ?? latestJob?.discoveredAt
+                          const postedInfo = formatLeadPostedCell(
+                            latestJob?.postedAt,
+                            latestJob?.postedTimeframe
+                          );
+                          const scrapedLabel = formatScrapedDateTime(
+                            lead.createdAt || latestJob?.discoveredAt
                           );
                           const isSelected = selectedLead?.id === lead.id;
                           const isChecked = selectedIds.includes(lead.id);
@@ -1059,13 +1090,27 @@ export default function DashboardPage() {
 
                               <td className="border-r border-slate-100 px-3.5 py-2.5 align-top">
                                 <div className="truncate font-medium text-slate-700">
-                                  {postedLabel}
+                                  {postedInfo.text}
                                 </div>
-                                {latestJob?.portalSource && (
-                                  <div className="mt-0.5 truncate text-[10px] text-slate-400">
-                                    via {latestJob.portalSource}
-                                  </div>
-                                )}
+                                <div className="mt-0.5 flex flex-wrap items-center gap-1 text-[10px] text-slate-400">
+                                  {latestJob?.portalSource && (
+                                    <span>via {latestJob.portalSource}</span>
+                                  )}
+                                  {postedInfo.isBuffer && (
+                                    <span className="rounded border border-amber-200 bg-amber-50 px-1 py-0.2 font-medium text-amber-700">
+                                      +1–3d buffer
+                                    </span>
+                                  )}
+                                </div>
+                              </td>
+
+                              <td className="border-r border-slate-100 px-3.5 py-2.5 align-top">
+                                <div className="truncate font-mono text-[11px] font-medium text-slate-700">
+                                  {scrapedLabel}
+                                </div>
+                                <div className="mt-0.5 truncate text-[10px] text-slate-400">
+                                  Captured
+                                </div>
                               </td>
 
                               <td className="border-r border-slate-100 px-3.5 py-2.5 align-top">

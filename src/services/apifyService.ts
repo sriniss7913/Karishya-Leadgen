@@ -4,20 +4,24 @@ import {
   isWithinDateWindow,
   parsePostedDate,
   resolveDateWindow,
+  resolveGraceDateWindow,
   type DateWindow,
 } from "@/lib/dateFilter";
 import {
   buildPortalQueries,
   type PortalQueryPlan,
 } from "@/config/domainRoleExpansions";
+import { normalizeIndianPhone } from "@/lib/normalize";
 import { PORTAL_OPTIONS, formatInrFromUsd } from "@/lib/utils";
 import { recordApiUsage, recordAppLog } from "@/lib/telemetry";
 import { resolveCanonicalDomain } from "@/lib/industryDomains";
 import { appendRunLog } from "@/services/runLogger";
 
-const MAX_OVERSAMPLED_JOBS_FOR_QUALIFICATION = 250;
-const LINKEDIN_OVERSAMPLED_LIMIT = 150;
-const PORTAL_OVERSAMPLED_LIMIT = 60;
+const MAX_OVERSAMPLED_JOBS_FOR_QUALIFICATION = 600;
+const LINKEDIN_PER_URL_LIMIT = 100; // 2 URLs * 100 = 200 raw
+const LINKEDIN_READ_LIMIT = 220;
+const NAUKRI_PER_QUERY_LIMIT = 150; // 2 parallel queries * 150 = 300 raw
+const PORTAL_OVERSAMPLED_LIMIT = 80;
 
 export interface ApifyJobItem {
   companyName: string;
@@ -31,6 +35,7 @@ export interface ApifyJobItem {
   urgencySignals: string;
   postedTimeframe: string | null;
   postedAt: Date | null;
+  isGraceBuffered?: boolean;
   salaryText: string | null;
   jobPosterName: string | null;
   jobPosterProfileUrl: string | null;
@@ -49,6 +54,8 @@ export interface ApifyExtractionParams {
   jobsPerPortal?: number;
   maxChargeUsd?: number;
   searchRunId?: string;
+  excludeRoles?: string[];
+  roundNumber?: number;
 }
 
 export interface ApifyExtractionResult {
@@ -59,8 +66,12 @@ export interface ApifyExtractionResult {
   rawScrapedCount: number;
   validNormalizedCount: number;
   filteredOutByDate: number;
+  graceBufferedCount: number;
   filteredOutByRole: number;
   totalCostUsd: number;
+  sampledRoles: string[];
+  remainingRolesCount: number;
+  usedExplicitRoles: boolean;
 }
 
 const DEFAULT_ACTORS = {
@@ -239,6 +250,9 @@ export function normalizeApifyRecord(
     raw,
     "footerPlaceholderLabel",
     "postedTime",
+    "timeAgo",
+    "postTime",
+    "posted_time",
     "postedAgo",
     "postedTimeAgo",
     "relativeTime",
@@ -336,11 +350,12 @@ export function normalizeApifyRecord(
     (venueObj ? pickStr(venueObj, "contactPhone", "phone", "mobile") : null);
 
   if (!posterPhone && desc) {
-    const phoneMatch = desc.match(/(?:\+91[\s-]?)?[6-9]\d{4}[\s-]?\d{5}/);
+    const phoneMatch = desc.match(/(?:\+91[\s.-]?)?[6-9]\d{4}[\s.-]?\d{5}/);
     if (phoneMatch) {
       posterPhone = phoneMatch[0].trim();
     }
   }
+  const validPosterPhone = normalizeIndianPhone(posterPhone);
 
   return {
     companyName,
@@ -359,7 +374,7 @@ export function normalizeApifyRecord(
     jobPosterName,
     jobPosterProfileUrl,
     posterEmail: posterEmail ? posterEmail.toLowerCase() : null,
-    posterPhone,
+    posterPhone: validPosterPhone ? validPosterPhone.formatted : null,
   };
 }
 
@@ -402,22 +417,19 @@ function buildActorInputForPortal(
 
   if (portal === "LinkedIn") {
     const fTpr = mapLinkedInFpr(params.dateFilterType, window.daysBack);
-    // Use grouped Boolean OR queries (4 roles each -> 2 queries covering 8 distinct roles)
-    // across primary/top locations with oversampled limitPerSource = 150.
-    const linkedinLocations = cappedLocations.slice(0, 2);
-    const urls = queryPlan.linkedinBooleanQueries.flatMap((booleanQuery) =>
-      linkedinLocations.map(
-        (loc) =>
-          `https://www.linkedin.com/jobs/search/?keywords=${encodeURIComponent(
-            booleanQuery
-          )}&location=${encodeURIComponent(loc)}&f_TPR=${fTpr}`
-      )
-    );
+    // Pass all 8 sampled roles across 2 LinkedIn Boolean OR URLs with limitPerSource: 100 (200 raw).
+    const queries = queryPlan.linkedinBooleanQueries.slice(0, 2);
+    const urls = queries.map((booleanQuery, idx) => {
+      const loc = cappedLocations[idx % cappedLocations.length];
+      return `https://www.linkedin.com/jobs/search/?keywords=${encodeURIComponent(
+        booleanQuery
+      )}&location=${encodeURIComponent(loc)}&f_TPR=${fTpr}`;
+    });
     return {
       actorId: DEFAULT_ACTORS.LinkedIn,
       input: {
         urls,
-        limitPerSource: LINKEDIN_OVERSAMPLED_LIMIT,
+        limitPerSource: LINKEDIN_PER_URL_LIMIT,
         scrapeCompany: false,
       },
     };
@@ -459,7 +471,7 @@ function buildActorInputForPortal(
         location: primaryLocation,
         jobAge: String(jobAge),
         sort: "date",
-        maxResultsPerQuery: PORTAL_OVERSAMPLED_LIMIT,
+        maxResultsPerQuery: NAUKRI_PER_QUERY_LIMIT,
       },
     };
   }
@@ -479,6 +491,45 @@ function buildActorInputForPortal(
       dedupe: true,
     },
   };
+}
+
+function buildNaukriInputs(
+  params: ApifyExtractionParams,
+  window: DateWindow,
+  queryPlan: PortalQueryPlan
+): Array<{ actorId: string; input: Record<string, unknown>; label: string }> {
+  const cappedLocations = (
+    params.locations.length > 0 ? params.locations : ["India"]
+  ).slice(0, 3);
+  const jobAge = mapNaukriShineAge(params.dateFilterType, window.daysBack);
+  const allRoles = queryPlan.individualRoles;
+
+  const chunks: string[][] = [];
+  if (allRoles.length > 4) {
+    chunks.push(allRoles.slice(0, 4), allRoles.slice(4, 8));
+  } else {
+    chunks.push(allRoles);
+  }
+
+  return chunks
+    .filter((c) => c.length > 0)
+    .map((rolesSlice, idx) => {
+      const keyword = rolesSlice
+        .map((r) => (r.includes(" ") ? `"${r}"` : r))
+        .join(" OR ");
+      const loc = cappedLocations[idx % cappedLocations.length] || "India";
+      return {
+        actorId: DEFAULT_ACTORS.Naukri,
+        label: `Naukri Query #${idx + 1}`,
+        input: {
+          keyword,
+          location: loc,
+          jobAge: String(jobAge),
+          sort: "date",
+          maxResultsPerQuery: NAUKRI_PER_QUERY_LIMIT,
+        },
+      };
+    });
 }
 
 /**
@@ -505,8 +556,12 @@ export async function extractJobsViaApify(
       rawScrapedCount: 0,
       validNormalizedCount: 0,
       filteredOutByDate: 0,
+      graceBufferedCount: 0,
       filteredOutByRole: 0,
       totalCostUsd: 0,
+      sampledRoles: [],
+      remainingRolesCount: 0,
+      usedExplicitRoles: false,
     };
   }
 
@@ -536,8 +591,12 @@ export async function extractJobsViaApify(
       rawScrapedCount: 0,
       validNormalizedCount: 0,
       filteredOutByDate: 0,
+      graceBufferedCount: 0,
       filteredOutByRole: 0,
       totalCostUsd: 0,
+      sampledRoles: [],
+      remainingRolesCount: 0,
+      usedExplicitRoles: false,
     };
   }
 
@@ -547,6 +606,7 @@ export async function extractJobsViaApify(
     params.customStartDate,
     params.customEndDate
   );
+  const graceWindow = resolveGraceDateWindow(window, 3);
 
   const domain = resolveCanonicalDomain(params.industryDomain);
   const customRoleTerms = extractCustomRoleTerms(params.targetRoles, domain);
@@ -554,22 +614,51 @@ export async function extractJobsViaApify(
     industryDomain: domain,
     explicitRoles: customRoleTerms,
     sampleSize: 8,
+    excludeRoles: params.excludeRoles,
   });
+
+  if (queryPlan.individualRoles.length === 0) {
+    await appendRunLog(params.searchRunId, {
+      level: "INFO",
+      source: "FILTER",
+      message: `All domain role batches exhausted for ${domain}; stopping extraction.`,
+    });
+    return {
+      jobs: [],
+      rawDatasets: [],
+      warnings: [],
+      skippedDueToMissingToken: false,
+      rawScrapedCount: 0,
+      validNormalizedCount: 0,
+      filteredOutByDate: 0,
+      graceBufferedCount: 0,
+      filteredOutByRole: 0,
+      totalCostUsd: 0,
+      sampledRoles: [],
+      remainingRolesCount: 0,
+      usedExplicitRoles: queryPlan.usedExplicitRoles,
+    };
+  }
+
+  const roundLabel = params.roundNumber ? `Round ${params.roundNumber}: ` : "";
 
   await appendRunLog(params.searchRunId, {
     level: "INFO",
     source: "FILTER",
-    message: `Query plan prepared for ${domain} across ${portals.join(", ")} (${
+    message: `${roundLabel}Query plan prepared for ${domain} across ${portals.join(", ")} (${
       queryPlan.usedExplicitRoles ? "explicit roles" : "smart 8-role rotation"
-    }).`,
+    }, +3d grace buffer enabled).`,
     meta: {
+      roundNumber: params.roundNumber ?? 1,
       domain,
       portals,
       locations: params.locations,
       dateFilterType: params.dateFilterType,
       windowStart: window.startDate.toISOString(),
+      graceWindowStart: graceWindow.startDate.toISOString(),
       windowEnd: window.endDate.toISOString(),
       sampledRoles: queryPlan.individualRoles,
+      remainingRolesCount: queryPlan.remainingRolesCount,
       linkedinBooleanQueries: queryPlan.linkedinBooleanQueries,
     },
   });
@@ -579,100 +668,193 @@ export async function extractJobsViaApify(
 
   const portalResults = await Promise.allSettled(
     portals.map(async (portal) => {
-      const { actorId, input } = buildActorInputForPortal(
-        portal,
-        params,
-        window,
-        queryPlan
-      );
-      const portalReadLimit =
-        portal === "LinkedIn"
-          ? LINKEDIN_OVERSAMPLED_LIMIT
-          : PORTAL_OVERSAMPLED_LIMIT;
       const startedAt = Date.now();
-
-      await appendRunLog(params.searchRunId, {
-        level: "INFO",
-        source: "APIFY",
-        message: `Starting ${portal} Apify actor (${actorId}) for ${fallbackLocation} (${params.dateFilterType}, limit=${portalReadLimit}).`,
-        meta: {
-          portal,
-          actorId,
-          location: fallbackLocation,
-          timeframe: params.dateFilterType,
-          limit: portalReadLimit,
-          input,
-        },
-      });
+      let items: unknown[] = [];
+      let totalPortalCostUsd = 0;
+      let primaryActorId = DEFAULT_ACTORS[portal as keyof typeof DEFAULT_ACTORS] || DEFAULT_ACTORS.Naukri;
+      let primaryRunId = "unknown";
 
       try {
-        const run = await client.actor(actorId).call(input, {
-          maxTotalChargeUsd: maxChargeUsd,
-          timeout: 120,
-          waitSecs: 130,
-          log: null,
-        });
+        if (portal === "Naukri") {
+          const naukriTasks = buildNaukriInputs(params, window, queryPlan);
+          primaryActorId = naukriTasks[0]?.actorId || DEFAULT_ACTORS.Naukri;
 
-        const costUsd =
-          typeof (run as { usageTotalUsd?: unknown })?.usageTotalUsd === "number"
-            ? ((run as { usageTotalUsd: number }).usageTotalUsd)
-            : 0;
-        const apifyRunId = (run as { id?: string })?.id ?? "unknown";
-        const durationMs = Date.now() - startedAt;
+          await appendRunLog(params.searchRunId, {
+            level: "INFO",
+            source: "APIFY",
+            message: `${roundLabel}Starting ${naukriTasks.length} parallel Naukri query run(s) (${primaryActorId}) for 8 roles (limit=${NAUKRI_PER_QUERY_LIMIT}/query, up to ${
+              naukriTasks.length * NAUKRI_PER_QUERY_LIMIT
+            } raw).`,
+            meta: {
+              portal,
+              actorId: primaryActorId,
+              queriesCount: naukriTasks.length,
+              maxResultsPerQuery: NAUKRI_PER_QUERY_LIMIT,
+              inputs: naukriTasks.map((t) => t.input),
+            },
+          });
 
-        if (!run?.defaultDatasetId) {
-          await Promise.all([
-            recordApiUsage({
-              provider: "apify",
-              operation: `actor:${portal}`,
-              modelOrActor: actorId,
-              status: "SUCCESS",
-              costUsd,
-              unitsCount: 0,
-              durationMs,
-              searchRunId: params.searchRunId,
-            }),
-            appendRunLog(params.searchRunId, {
-              level: "WARN",
-              source: "APIFY",
-              message: `${portal} actor completed (runId=${apifyRunId}) with no dataset in ${durationMs}ms (${formatInrFromUsd(costUsd)}).`,
-              meta: { portal, actorId, runId: apifyRunId, durationMs, costInr: formatInrFromUsd(costUsd) },
-            }),
-          ]);
-          return {
+          const taskOutcomes = await Promise.allSettled(
+            naukriTasks.map(async (task) => {
+              const run = await client.actor(task.actorId).call(task.input, {
+                maxTotalChargeUsd: maxChargeUsd,
+                timeout: 120,
+                waitSecs: 130,
+                log: null,
+              });
+              const cost =
+                typeof (run as { usageTotalUsd?: unknown })?.usageTotalUsd === "number"
+                  ? (run as { usageTotalUsd: number }).usageTotalUsd
+                  : 0;
+              const runId = (run as { id?: string })?.id ?? "unknown";
+              let batchItems: unknown[] = [];
+              if (run?.defaultDatasetId) {
+                const listed = await client
+                  .dataset(run.defaultDatasetId)
+                  .listItems({ limit: NAUKRI_PER_QUERY_LIMIT });
+                batchItems = listed.items;
+              }
+              return { runId, cost, batchItems };
+            })
+          );
+
+          const runIds: string[] = [];
+          const seenNaukriUrls = new Set<string>();
+          let succeededQueries = 0;
+
+          for (const outcome of taskOutcomes) {
+            if (outcome.status === "fulfilled") {
+              succeededQueries += 1;
+              runIds.push(outcome.value.runId);
+              totalPortalCostUsd += outcome.value.cost;
+              for (const rawEntry of outcome.value.batchItems) {
+                const rec = rawEntry as Record<string, unknown>;
+                const urlKey =
+                  pickStr(rec, "jdURL", "jobUrl", "url", "link") ?? "";
+                if (urlKey && seenNaukriUrls.has(urlKey)) continue;
+                if (urlKey) seenNaukriUrls.add(urlKey);
+                items.push(rawEntry);
+              }
+            }
+          }
+
+          if (succeededQueries === 0) {
+            const firstErr = taskOutcomes.find((o) => o.status === "rejected");
+            throw firstErr && firstErr.status === "rejected"
+              ? firstErr.reason
+              : new Error("All parallel Naukri queries failed.");
+          }
+
+          primaryRunId = runIds.join(",");
+        } else {
+          const { actorId, input } = buildActorInputForPortal(
             portal,
-            rawItems: [] as unknown[],
-            items: [] as ApifyJobItem[],
-            rawCount: 0,
-            validSchemaCount: 0,
-            filteredByDateCount: 0,
-            filteredByRoleCount: 0,
-            costUsd,
-          };
+            params,
+            window,
+            queryPlan
+          );
+          primaryActorId = actorId;
+          const portalReadLimit =
+            portal === "LinkedIn" ? LINKEDIN_READ_LIMIT : PORTAL_OVERSAMPLED_LIMIT;
+
+          await appendRunLog(params.searchRunId, {
+            level: "INFO",
+            source: "APIFY",
+            message: `${roundLabel}Starting ${portal} Apify actor (${actorId}) for ${fallbackLocation} (${params.dateFilterType}, limit=${
+              portal === "LinkedIn" ? `${LINKEDIN_PER_URL_LIMIT}/url` : portalReadLimit
+            }).`,
+            meta: {
+              portal,
+              actorId,
+              location: fallbackLocation,
+              timeframe: params.dateFilterType,
+              limit: portalReadLimit,
+              input,
+            },
+          });
+
+          const run = await client.actor(actorId).call(input, {
+            maxTotalChargeUsd: maxChargeUsd,
+            timeout: 120,
+            waitSecs: 130,
+            log: null,
+          });
+
+          totalPortalCostUsd =
+            typeof (run as { usageTotalUsd?: unknown })?.usageTotalUsd === "number"
+              ? (run as { usageTotalUsd: number }).usageTotalUsd
+              : 0;
+          primaryRunId = (run as { id?: string })?.id ?? "unknown";
+
+          if (!run?.defaultDatasetId) {
+            const durationMs = Date.now() - startedAt;
+            await Promise.all([
+              recordApiUsage({
+                provider: "apify",
+                operation: `actor:${portal}`,
+                modelOrActor: actorId,
+                status: "SUCCESS",
+                costUsd: totalPortalCostUsd,
+                unitsCount: 0,
+                durationMs,
+                searchRunId: params.searchRunId,
+              }),
+              appendRunLog(params.searchRunId, {
+                level: "WARN",
+                source: "APIFY",
+                message: `${portal} actor completed (runId=${primaryRunId}) with no dataset in ${durationMs}ms (${formatInrFromUsd(totalPortalCostUsd)}).`,
+                meta: {
+                  portal,
+                  actorId,
+                  runId: primaryRunId,
+                  durationMs,
+                  costInr: formatInrFromUsd(totalPortalCostUsd),
+                },
+              }),
+            ]);
+            return {
+              portal,
+              rawItems: [] as unknown[],
+              strictItems: [] as ApifyJobItem[],
+              bufferItems: [] as ApifyJobItem[],
+              rawCount: 0,
+              validSchemaCount: 0,
+              filteredByDateCount: 0,
+              graceBufferedCount: 0,
+              filteredByRoleCount: 0,
+              costUsd: totalPortalCostUsd,
+            };
+          }
+
+          const listed = await client
+            .dataset(run.defaultDatasetId)
+            .listItems({ limit: portalReadLimit });
+          items = listed.items;
         }
 
-        const { items } = await client.dataset(run.defaultDatasetId).listItems({
-          limit: portalReadLimit,
-        });
+        const durationMs = Date.now() - startedAt;
 
         await appendRunLog(params.searchRunId, {
           level: "SUCCESS",
           source: "APIFY",
-          message: `${portal} completed (runId=${apifyRunId}, status=200 OK): ${items.length} raw record(s) in ${durationMs}ms (${formatInrFromUsd(costUsd)}).`,
+          message: `${portal} completed (runId=${primaryRunId}, status=200 OK): ${items.length} raw record(s) in ${durationMs}ms (${formatInrFromUsd(totalPortalCostUsd)}).`,
           meta: {
             portal,
-            actorId,
-            runId: apifyRunId,
+            actorId: primaryActorId,
+            runId: primaryRunId,
             rawCount: items.length,
             durationMs,
-            costInr: formatInrFromUsd(costUsd),
+            costUsd: totalPortalCostUsd,
+            costInr: formatInrFromUsd(totalPortalCostUsd),
           },
         });
 
-        const normalized: ApifyJobItem[] = [];
+        const strictItems: ApifyJobItem[] = [];
+        const bufferItems: ApifyJobItem[] = [];
         let validSchemaCount = 0;
         let filteredByDateCount = 0;
         let filteredByRoleCount = 0;
+        let linkedInUnknownDateKept = 0;
 
         for (const rawItem of items) {
           const mapped = normalizeApifyRecord(
@@ -682,11 +864,6 @@ export async function extractJobsViaApify(
           );
           if (!mapped) continue;
           validSchemaCount += 1;
-
-          if (!isWithinDateWindow(mapped.postedAt, window)) {
-            filteredByDateCount += 1;
-            continue;
-          }
 
           if (
             queryPlan.usedExplicitRoles &&
@@ -700,7 +877,48 @@ export async function extractJobsViaApify(
             continue;
           }
 
-          normalized.push(mapped);
+          if (mapped.postedAt === null) {
+            // Trust LinkedIn's f_TPR server-side filter when timestamp is omitted/unparseable
+            if (portal === "LinkedIn") {
+              linkedInUnknownDateKept += 1;
+              strictItems.push({
+                ...mapped,
+                isGraceBuffered: false,
+                postedTimeframe:
+                  mapped.postedTimeframe ??
+                  (params.dateFilterType === "PAST_24H"
+                    ? "Recent (24h)"
+                    : `Recent (${params.dateFilterType.replace("PAST_", "").toLowerCase()})`),
+              });
+            } else {
+              filteredByDateCount += 1;
+            }
+            continue;
+          }
+
+          if (isWithinDateWindow(mapped.postedAt, window)) {
+            strictItems.push({
+              ...mapped,
+              isGraceBuffered: false,
+            });
+            continue;
+          }
+
+          // +1 to +3 day grace buffer so already-paid Apify scrapes are not discarded
+          if (isWithinDateWindow(mapped.postedAt, graceWindow)) {
+            const baseFrame =
+              mapped.postedTimeframe || mapped.postedAt.toISOString().slice(0, 10);
+            bufferItems.push({
+              ...mapped,
+              isGraceBuffered: true,
+              postedTimeframe: baseFrame.includes("+3d buffer")
+                ? baseFrame
+                : `${baseFrame} · +3d buffer`,
+            });
+            continue;
+          }
+
+          filteredByDateCount += 1;
         }
 
         if (items.length > 0 && validSchemaCount === 0) {
@@ -711,28 +929,34 @@ export async function extractJobsViaApify(
             message: `${portal} returned ${items.length} raw items but 0 matched unified job schema (missing title/company/url).`,
             meta: {
               portal,
-              sampleKeys: sampleRaw && typeof sampleRaw === "object" ? Object.keys(sampleRaw) : [],
+              sampleKeys:
+                sampleRaw && typeof sampleRaw === "object"
+                  ? Object.keys(sampleRaw)
+                  : [],
               sampleSnippet: JSON.stringify(sampleRaw).slice(0, 400),
             },
           });
         } else {
           await appendRunLog(params.searchRunId, {
-            level: normalized.length > 0 ? "INFO" : "WARN",
+            level:
+              strictItems.length + bufferItems.length > 0 ? "INFO" : "WARN",
             source: "NORMALIZER",
-            message: `${portal} funnel: Raw=${items.length} -> ValidSchema=${validSchemaCount} -> InDateWindow=${
-              validSchemaCount - filteredByDateCount
-            } -> PassedRoleFilter=${normalized.length}${
-              filteredByDateCount > 0
-                ? ` (dropped ${filteredByDateCount} outside ${params.dateFilterType})`
+            message: `[NORMALIZER] ${portal}: Kept ${strictItems.length} strict${
+              linkedInUnknownDateKept > 0
+                ? ` (${linkedInUnknownDateKept} via LinkedIn f_TPR)`
                 : ""
-            }.`,
+            } + ${bufferItems.length} within +3d grace buffer (dropped ${filteredByDateCount} older than buffer${
+              filteredByRoleCount > 0 ? `, ${filteredByRoleCount} off-role` : ""
+            }).`,
             meta: {
               portal,
               raw: items.length,
               validSchema: validSchemaCount,
-              droppedByDate: filteredByDateCount,
+              keptStrict: strictItems.length,
+              keptLinkedInFTpr: linkedInUnknownDateKept,
+              keptGraceBuffer: bufferItems.length,
+              droppedOlderThanBuffer: filteredByDateCount,
               droppedByRole: filteredByRoleCount,
-              kept: normalized.length,
             },
           });
         }
@@ -740,9 +964,9 @@ export async function extractJobsViaApify(
         await recordApiUsage({
           provider: "apify",
           operation: `actor:${portal}`,
-          modelOrActor: actorId,
+          modelOrActor: primaryActorId,
           status: "SUCCESS",
-          costUsd,
+          costUsd: totalPortalCostUsd,
           unitsCount: items.length,
           durationMs,
           searchRunId: params.searchRunId,
@@ -751,12 +975,14 @@ export async function extractJobsViaApify(
         return {
           portal,
           rawItems: items as unknown[],
-          items: normalized,
+          strictItems,
+          bufferItems,
           rawCount: items.length,
           validSchemaCount,
           filteredByDateCount,
+          graceBufferedCount: bufferItems.length,
           filteredByRoleCount,
-          costUsd,
+          costUsd: totalPortalCostUsd,
         };
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -768,7 +994,7 @@ export async function extractJobsViaApify(
           recordApiUsage({
             provider: "apify",
             operation: `actor:${portal}`,
-            modelOrActor: actorId,
+            modelOrActor: primaryActorId,
             status: "ERROR",
             durationMs: Date.now() - startedAt,
             errorMessage: msg,
@@ -777,21 +1003,26 @@ export async function extractJobsViaApify(
           recordAppLog({
             level: "ERROR",
             source: "apify",
-            message: `${portal} Apify actor (${actorId}) failed: ${msg}`,
+            message: `${portal} Apify actor (${primaryActorId}) failed: ${msg}`,
             metadata: {
               searchRunId: params.searchRunId,
               portal,
-              actorId,
+              actorId: primaryActorId,
               httpStatus,
             },
           }),
           appendRunLog(params.searchRunId, {
             level: "ERROR",
             source: "APIFY",
-            message: `${portal} Apify actor (${actorId}) failed${
+            message: `${portal} Apify actor (${primaryActorId}) failed${
               httpStatus ? ` (HTTP ${httpStatus})` : ""
             }: ${msg}`,
-            meta: { portal, actorId, httpStatus, durationMs: Date.now() - startedAt },
+            meta: {
+              portal,
+              actorId: primaryActorId,
+              httpStatus,
+              durationMs: Date.now() - startedAt,
+            },
           }),
         ]);
         throw err;
@@ -799,23 +1030,27 @@ export async function extractJobsViaApify(
     })
   );
 
-  const jobs: ApifyJobItem[] = [];
+  const strictJobs: ApifyJobItem[] = [];
+  const graceBufferJobs: ApifyJobItem[] = [];
   const rawDatasets: Array<{ portal: string; items: unknown[] }> = [];
   const warnings: string[] = [];
   let rawScrapedCount = 0;
   let validNormalizedCount = 0;
   let filteredOutByDate = 0;
+  let graceBufferedCount = 0;
   let filteredOutByRole = 0;
   let totalCostUsd = 0;
 
   portalResults.forEach((res, idx) => {
     const portalName = portals[idx];
     if (res.status === "fulfilled") {
-      jobs.push(...res.value.items);
+      strictJobs.push(...res.value.strictItems);
+      graceBufferJobs.push(...res.value.bufferItems);
       rawDatasets.push({ portal: portalName, items: res.value.rawItems });
       rawScrapedCount += res.value.rawCount;
       validNormalizedCount += res.value.validSchemaCount;
       filteredOutByDate += res.value.filteredByDateCount;
+      graceBufferedCount += res.value.graceBufferedCount;
       filteredOutByRole += res.value.filteredByRoleCount;
       totalCostUsd += res.value.costUsd;
     } else {
@@ -825,15 +1060,25 @@ export async function extractJobsViaApify(
     }
   });
 
+  // Prioritize strict-window postings first, then +1 to +3 day grace buffer postings
+  const jobs = [...strictJobs, ...graceBufferJobs].slice(
+    0,
+    MAX_OVERSAMPLED_JOBS_FOR_QUALIFICATION
+  );
+
   return {
-    jobs: jobs.slice(0, MAX_OVERSAMPLED_JOBS_FOR_QUALIFICATION),
+    jobs,
     rawDatasets,
     warnings,
     skippedDueToMissingToken: false,
     rawScrapedCount,
     validNormalizedCount,
     filteredOutByDate,
+    graceBufferedCount,
     filteredOutByRole,
     totalCostUsd,
+    sampledRoles: queryPlan.individualRoles,
+    remainingRolesCount: queryPlan.remainingRolesCount,
+    usedExplicitRoles: queryPlan.usedExplicitRoles,
   };
 }

@@ -33,9 +33,11 @@ export async function executeSearchRun(
   }
 
   const allWarnings: string[] = [];
+  const TARGET_NET_NEW_COMPANIES = 100;
+  const MAX_SCRAPE_ROUNDS = 4;
 
   try {
-    // Stage 1A: Multi-Portal Job Scrape via Apify (10% -> 30%)
+    // Stage 1: Multi-Portal Job Scrape + Multi-Round Catch-Up Loop (10% -> 45%)
     await prisma.searchRun.update({
       where: { id: run.id },
       data: {
@@ -60,24 +62,151 @@ export async function executeSearchRun(
       },
     });
 
-    const apifyResult = await extractJobsViaApify({
-      industryDomain: run.industryDomain,
-      targetRoles: run.targetRoles,
-      locations: run.locations,
-      portals: run.portals,
-      dateFilterType: run.dateFilterType,
-      customStartDate: run.customStartDate,
-      customEndDate: run.customEndDate,
-      jobsPerPortal: run.jobsPerPortal,
-      maxChargeUsd: run.maxChargeUsd,
-      searchRunId: run.id,
-    });
+    const usedRoles = new Set<string>();
+    const touchedLeadIdSet = new Set<string>();
+    const cumulativeRawDatasets: Array<{
+      round: number;
+      portal: string;
+      items: unknown[];
+    }> = [];
 
-    allWarnings.push(...apifyResult.warnings);
+    let totalJobsFound = 0;
+    let totalRawScraped = 0;
+    let totalValidSchema = 0;
+    let totalFilteredOutByDate = 0;
+    let totalGraceBuffered = 0;
+    let totalFilteredOutByRole = 0;
+    let totalDuplicatesSkipped = 0;
+    let totalBlacklistedSkipped = 0;
+    let totalConsultanciesFiltered = 0;
+    let totalDirectCompanies = 0;
+    let totalCompaniesUpserted = 0;
+    let totalApifyCostUsd = 0;
 
-    // Archive compressed raw scrape snapshot to S3/R2 (non-fatal if S3 unconfigured)
+    for (let round = 1; round <= MAX_SCRAPE_ROUNDS; round++) {
+      const remainingTarget = TARGET_NET_NEW_COMPANIES - totalCompaniesUpserted;
+      if (remainingTarget <= 0) break;
+
+      if (round > 1) {
+        const roundPct = Math.min(38, 15 + (round - 1) * 7);
+        await prisma.searchRun.update({
+          where: { id: run.id },
+          data: {
+            status: SearchRunStatus.SCRAPING_PORTALS,
+            progressPercent: roundPct,
+            jobsFound: totalJobsFound,
+            consultanciesFiltered: totalConsultanciesFiltered,
+            companiesUpserted: totalCompaniesUpserted,
+            statusMessage: `Catch-up Round ${round}: fetched ${totalCompaniesUpserted}/100 unique companies so far — querying next role batch...`,
+          },
+        });
+        await appendRunLog(run.id, {
+          level: "INFO",
+          source: "APIFY",
+          message: `Catch-up Round ${round}: currently at ${totalCompaniesUpserted}/${TARGET_NET_NEW_COMPANIES} net-new companies. Launching next batch of unused ${run.industryDomain} roles...`,
+          meta: {
+            round,
+            totalCompaniesUpserted,
+            remainingTarget,
+            excludedRolesCount: usedRoles.size,
+          },
+        });
+      }
+
+      const apifyResult = await extractJobsViaApify({
+        industryDomain: run.industryDomain,
+        targetRoles: run.targetRoles,
+        locations: run.locations,
+        portals: run.portals,
+        dateFilterType: run.dateFilterType,
+        customStartDate: run.customStartDate,
+        customEndDate: run.customEndDate,
+        jobsPerPortal: run.jobsPerPortal,
+        maxChargeUsd: run.maxChargeUsd,
+        searchRunId: run.id,
+        excludeRoles: Array.from(usedRoles),
+        roundNumber: round,
+      });
+
+      for (const r of apifyResult.sampledRoles) {
+        usedRoles.add(r);
+      }
+
+      allWarnings.push(...apifyResult.warnings);
+      for (const ds of apifyResult.rawDatasets) {
+        cumulativeRawDatasets.push({ round, ...ds });
+      }
+
+      totalJobsFound += apifyResult.jobs.length;
+      totalRawScraped += apifyResult.rawScrapedCount;
+      totalValidSchema += apifyResult.validNormalizedCount;
+      totalFilteredOutByDate += apifyResult.filteredOutByDate;
+      totalGraceBuffered += apifyResult.graceBufferedCount;
+      totalFilteredOutByRole += apifyResult.filteredOutByRole;
+      totalApifyCostUsd += apifyResult.totalCostUsd;
+
+      // Stage 1B: AI Filtering & Qualification via Gemini 3.5 Flash-Lite
+      await prisma.searchRun.update({
+        where: { id: run.id },
+        data: {
+          status: SearchRunStatus.AI_FILTERING,
+          progressPercent: Math.min(42, 24 + round * 4),
+          jobsFound: totalJobsFound,
+          statusMessage:
+            apifyResult.jobs.length > 0
+              ? `Round ${round}: qualifying ${apifyResult.jobs.length} posting(s) (${apifyResult.graceBufferedCount} in +3d grace buffer)...`
+              : `Round ${round}: no new postings returned; checking catch-up eligibility...`,
+        },
+      });
+
+      const qualified = await qualifyAndPersistJobs({
+        jobs: apifyResult.jobs,
+        excludeConsultancies: run.excludeConsultancies,
+        industryDomain: run.industryDomain,
+        model,
+        searchRunId: run.id,
+        triggeredByUserId: run.triggeredByUserId,
+        maxNetNewCompanies: remainingTarget,
+      });
+
+      allWarnings.push(...qualified.warnings);
+      for (const id of qualified.touchedLeadIds) {
+        touchedLeadIdSet.add(id);
+      }
+
+      totalDuplicatesSkipped += qualified.duplicatesSkipped;
+      totalBlacklistedSkipped += qualified.blacklistedSkipped;
+      totalConsultanciesFiltered += qualified.consultanciesFiltered;
+      totalDirectCompanies += qualified.directCompaniesCount;
+      totalCompaniesUpserted += qualified.companiesUpserted;
+
+      if (totalCompaniesUpserted >= TARGET_NET_NEW_COMPANIES) {
+        break;
+      }
+      if (apifyResult.skippedDueToMissingToken || apifyResult.usedExplicitRoles) {
+        break;
+      }
+      if (apifyResult.remainingRolesCount === 0) {
+        await appendRunLog(run.id, {
+          level: "INFO",
+          source: "FILTER",
+          message: `All domain role batches exhausted for ${run.industryDomain} at ${totalCompaniesUpserted}/${TARGET_NET_NEW_COMPANIES} net-new companies.`,
+        });
+        break;
+      }
+      if (run.maxChargeUsd > 0 && totalApifyCostUsd >= run.maxChargeUsd) {
+        await appendRunLog(run.id, {
+          level: "WARN",
+          source: "APIFY",
+          message: `Stopping catch-up loop at Round ${round}: Apify spend (${formatInrFromUsd(totalApifyCostUsd)}) reached budget cap (${formatInrFromUsd(run.maxChargeUsd)}).`,
+        });
+        break;
+      }
+    }
+
+    // Archive compressed raw scrape snapshot across all rounds to S3/R2 (non-fatal if S3 unconfigured)
     let s3ArchiveKey: string | null = null;
-    if (apifyResult.rawDatasets.length > 0) {
+    if (cumulativeRawDatasets.length > 0) {
       try {
         const dateStamp = new Date().toISOString().slice(0, 10);
         const archiveKey = `raw-scrapes/${dateStamp}/${run.id}.json.gz`;
@@ -89,7 +218,7 @@ export async function executeSearchRun(
               locations: run.locations,
               portals: run.portals,
               archivedAt: new Date().toISOString(),
-              portalsData: apifyResult.rawDatasets,
+              portalsData: cumulativeRawDatasets,
             }),
             "utf8"
           )
@@ -117,51 +246,33 @@ export async function executeSearchRun(
       }
     }
 
-    // Stage 1B: AI Filtering & Qualification via Gemini 3.5 Flash-Lite (30% -> 45%)
-    await prisma.searchRun.update({
-      where: { id: run.id },
-      data: {
-        status: SearchRunStatus.AI_FILTERING,
-        progressPercent: 30,
-        jobsFound: apifyResult.jobs.length,
-        ...(s3ArchiveKey ? { s3ArchiveKey } : {}),
-        statusMessage:
-          apifyResult.jobs.length > 0
-            ? `Found ${apifyResult.jobs.length} date-matched posting(s) (filtered ${apifyResult.filteredOutByDate} outside timeframe). Deduplicating & classifying domain...`
-            : "No new postings returned from Apify; finalizing run...",
-      },
-    });
-
-    const qualified = await qualifyAndPersistJobs({
-      jobs: apifyResult.jobs,
-      excludeConsultancies: run.excludeConsultancies,
-      industryDomain: run.industryDomain,
-      model,
-      searchRunId: run.id,
-      triggeredByUserId: run.triggeredByUserId,
-    });
-
-    allWarnings.push(...qualified.warnings);
+    if (s3ArchiveKey) {
+      await prisma.searchRun.update({
+        where: { id: run.id },
+        data: { s3ArchiveKey },
+      });
+    }
 
     await appendRunLog(run.id, {
       level: "INFO",
       source: "FILTER",
-      message: `Funnel: Raw Scraped: ${apifyResult.rawScrapedCount} -> Valid Schema: ${apifyResult.validNormalizedCount} -> Within Date/Role Window: ${apifyResult.jobs.length} -> Non-Consultancy Direct Companies: ${qualified.directCompaniesCount} -> Net-New Unique Saved: ${qualified.companiesUpserted}/100`,
+      message: `Funnel: Raw Scraped: ${totalRawScraped} -> Valid Schema: ${totalValidSchema} -> Within Window (+3d buffer=${totalGraceBuffered}): ${totalJobsFound} -> Non-Consultancy Direct Companies: ${totalDirectCompanies} -> Net-New Unique Saved: ${totalCompaniesUpserted}/100`,
       meta: {
-        rawScrapedCount: apifyResult.rawScrapedCount,
-        validNormalizedCount: apifyResult.validNormalizedCount,
-        filteredOutByDate: apifyResult.filteredOutByDate,
-        filteredOutByRole: apifyResult.filteredOutByRole,
-        inWindowCount: apifyResult.jobs.length,
-        duplicatesSkipped: qualified.duplicatesSkipped,
-        blacklistedSkipped: qualified.blacklistedSkipped,
-        consultanciesFiltered: qualified.consultanciesFiltered,
-        directCompaniesCount: qualified.directCompaniesCount,
-        companiesUpserted: qualified.companiesUpserted,
+        rawScrapedCount: totalRawScraped,
+        validNormalizedCount: totalValidSchema,
+        filteredOutByDate: totalFilteredOutByDate,
+        graceBufferedCount: totalGraceBuffered,
+        filteredOutByRole: totalFilteredOutByRole,
+        inWindowCount: totalJobsFound,
+        duplicatesSkipped: totalDuplicatesSkipped,
+        blacklistedSkipped: totalBlacklistedSkipped,
+        consultanciesFiltered: totalConsultanciesFiltered,
+        directCompaniesCount: totalDirectCompanies,
+        companiesUpserted: totalCompaniesUpserted,
       },
     });
 
-    const touchedLeadIds = qualified.touchedLeadIds;
+    const touchedLeadIds = Array.from(touchedLeadIdSet);
     const totalLeads = touchedLeadIds.length;
     let companiesEnriched = 0;
 
@@ -172,8 +283,8 @@ export async function executeSearchRun(
         data: {
           status: SearchRunStatus.ENRICHING_CONTACTS,
           progressPercent: 45,
-          consultanciesFiltered: qualified.consultanciesFiltered,
-          companiesUpserted: qualified.companiesUpserted,
+          consultanciesFiltered: totalConsultanciesFiltered,
+          companiesUpserted: totalCompaniesUpserted,
           statusMessage: `Running poster capture, website/MX crawl & Gemini Web Search for ${totalLeads} lead(s)...`,
         },
       });
@@ -239,13 +350,13 @@ export async function executeSearchRun(
       }
     }
 
-    const finalMessage = `Completed (${run.industryDomain}): ${apifyResult.jobs.length} signals, ${qualified.companiesUpserted} new companies (${qualified.duplicatesSkipped} duplicate jobs skipped), ${companiesEnriched}/${totalLeads} with direct contact, ${qualified.consultanciesFiltered} consultancies filtered.`;
+    const finalMessage = `Completed (${run.industryDomain}): ${totalJobsFound} signals, ${totalCompaniesUpserted} new companies (${totalDuplicatesSkipped} duplicate jobs skipped), ${companiesEnriched}/${totalLeads} with direct contact, ${totalConsultanciesFiltered} consultancies filtered.`;
 
     const usageAgg = await prisma.apiUsageEvent.aggregate({
       where: { searchRunId: run.id },
       _sum: { costUsd: true, totalTokens: true },
     });
-    const totalRunCostUsd = usageAgg._sum.costUsd ?? apifyResult.totalCostUsd ?? 0;
+    const totalRunCostUsd = usageAgg._sum.costUsd ?? totalApifyCostUsd ?? 0;
     const totalRunTokens = usageAgg._sum.totalTokens ?? 0;
 
     await appendRunLog(run.id, {
@@ -256,10 +367,10 @@ export async function executeSearchRun(
         totalCostInr: formatInrFromUsd(totalRunCostUsd),
         totalCostUsd: totalRunCostUsd,
         totalTokens: totalRunTokens,
-        jobsFound: apifyResult.jobs.length,
-        companiesUpserted: qualified.companiesUpserted,
+        jobsFound: totalJobsFound,
+        companiesUpserted: totalCompaniesUpserted,
         companiesEnriched,
-        consultanciesFiltered: qualified.consultanciesFiltered,
+        consultanciesFiltered: totalConsultanciesFiltered,
         warningsCount: allWarnings.length,
       },
     });
@@ -272,9 +383,9 @@ export async function executeSearchRun(
       data: {
         status: SearchRunStatus.COMPLETED,
         progressPercent: 100,
-        jobsFound: apifyResult.jobs.length,
-        consultanciesFiltered: qualified.consultanciesFiltered,
-        companiesUpserted: qualified.companiesUpserted,
+        jobsFound: totalJobsFound,
+        consultanciesFiltered: totalConsultanciesFiltered,
+        companiesUpserted: totalCompaniesUpserted,
         companiesEnriched,
         warnings: allWarnings,
         statusMessage: finalMessageWithCost,

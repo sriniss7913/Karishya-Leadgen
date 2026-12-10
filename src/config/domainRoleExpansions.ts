@@ -414,18 +414,21 @@ export interface PortalQueryPlan {
   usedExplicitRoles: boolean;
   individualRoles: string[];
   linkedinBooleanQueries: string[];
+  remainingRolesCount: number;
 }
 
 /**
  * Deterministic zero-token role rotation & Boolean OR grouping builder.
  * - If explicitRoles are supplied, uses them untouched.
- * - Otherwise randomly shuffles the domain's role list and samples `sampleSize` (default 8)
- *   distinct roles, grouping them into Boolean OR queries of 4 roles each for LinkedIn.
+ * - Otherwise randomly shuffles unused roles from the domain's pool (excluding `excludeRoles`)
+ *   and samples `sampleSize` (default 8) distinct roles, grouping them into Boolean OR queries
+ *   of 4 roles each for LinkedIn / Naukri.
  */
 export function buildPortalQueries(params: {
   industryDomain?: string | null;
   explicitRoles?: string[];
   sampleSize?: number;
+  excludeRoles?: string[];
 }): PortalQueryPlan {
   const domainKey = resolveExpansionDomainKey(params.industryDomain);
   const fullRolePool =
@@ -450,16 +453,35 @@ export function buildPortalQueries(params: {
       usedExplicitRoles: true,
       individualRoles: cleanedExplicit,
       linkedinBooleanQueries: chunkIntoBooleanOr(cleanedExplicit, 4),
+      remainingRolesCount: 0,
     };
   }
 
-  const size = Math.max(1, Math.min(params.sampleSize ?? 8, fullRolePool.length));
-  const sampled = shuffleStrings(fullRolePool).slice(0, size);
+  const excludedSet = new Set(
+    (params.excludeRoles ?? []).map((r) => r.toLowerCase().trim())
+  );
+  const availablePool = fullRolePool.filter(
+    (r) => !excludedSet.has(r.toLowerCase().trim())
+  );
+
+  if (availablePool.length === 0) {
+    return {
+      domainKey,
+      usedExplicitRoles: false,
+      individualRoles: [],
+      linkedinBooleanQueries: [],
+      remainingRolesCount: 0,
+    };
+  }
+
+  const size = Math.max(1, Math.min(params.sampleSize ?? 8, availablePool.length));
+  const sampled = shuffleStrings(availablePool).slice(0, size);
 
   return {
     domainKey,
     usedExplicitRoles: false,
     individualRoles: sampled,
     linkedinBooleanQueries: chunkIntoBooleanOr(sampled, 4),
+    remainingRolesCount: Math.max(0, availablePool.length - sampled.length),
   };
 }

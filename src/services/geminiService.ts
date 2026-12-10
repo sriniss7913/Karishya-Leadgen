@@ -1,4 +1,5 @@
 import { GoogleGenAI } from "@google/genai";
+import { normalizeIndianPhone } from "@/lib/normalize";
 import { recordApiUsage, recordAppLog } from "@/lib/telemetry";
 
 /**
@@ -24,6 +25,7 @@ export interface GeminiGroundedCompanyResult {
   companyPhone: string | null;
   contacts: GeminiGroundedContactPerson[];
   querySent?: string;
+  webSearchQueries?: string[];
   groundingUrls?: string[];
   totalTokens?: number;
   estimatedUsd?: number;
@@ -117,13 +119,20 @@ export async function groundCompanyContactsWithGemini(params: {
       ? params.openRoles.slice(0, 3).join(", ")
       : "open positions";
 
-  const prompt = `Search Google to verify contact & HR decision-maker details for the hiring company "${params.companyName}" (Location: ${locationHint}, Hiring for: ${rolesHint}${
-    params.domainHint ? `, Known domain hint: ${params.domainHint}` : ""
+  const linkedInQuery = `"${params.companyName}" HR OR "Talent Acquisition" OR Founder site:linkedin.com/in`;
+  const contactQuery = `"${params.companyName}" "${locationHint}" HR contact OR careers email OR phone`;
+
+  const prompt = `Use the Google Search tool right now to run real web searches for "${params.companyName}" (Location: ${locationHint}, Hiring for: ${rolesHint}${
+    params.domainHint ? `, Known domain: ${params.domainHint}` : ""
   }).
 
-Find ONLY real, publicly indexed details:
-1. Official company website URL and domain name, plus any public India (+91) HR/office WhatsApp or phone number (from official contact pages, Google Business profile, or Indian business directories).
-2. Up to 2 real HR Managers, Talent Acquisition Leads, Recruiters, or Founders working at "${params.companyName}", including their exact "linkedin.com/in/..." profile URL and any publicly visible corporate email or phone number.
+Execute Google Searches equivalent to:
+1. ${linkedInQuery}
+2. ${contactQuery}
+
+Extract ONLY real, publicly indexed results verified in Google Search grounding:
+1. Official company website URL and clean domain name, plus any valid Indian (+91) HR/office mobile or landline number (NO 1800/1860 toll-free numbers, NO repeated dummy digits like 9999999999, NO US/non-Indian area codes).
+2. Up to 2 real HR Managers, Talent Acquisition Leads, Recruiters, or Founders working at "${params.companyName}", including their exact "https://www.linkedin.com/in/..." profile URL from search results and any publicly visible corporate email or +91 phone.
 
 Do NOT fabricate emails, phone numbers, or LinkedIn URLs. If unknown, return null.
 
@@ -177,13 +186,27 @@ Return ONLY a valid JSON block with this exact shape:
       }>;
     }>(rawText);
 
-    const groundingChunks =
-      response.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
-    const groundingUrls = groundingChunks
-      .map((c) => c.web?.uri)
-      .filter((u): u is string => Boolean(u))
-      .slice(0, 5);
-    const querySummary = `${params.companyName} (${locationHint}) HR / official contact`;
+    const groundingMeta = response.candidates?.[0]?.groundingMetadata as
+      | {
+          groundingChunks?: Array<{ web?: { uri?: string } }>;
+          webSearchQueries?: string[];
+        }
+      | undefined;
+
+    const groundingChunks = groundingMeta?.groundingChunks ?? [];
+    const groundingUrls = Array.from(
+      new Set(
+        groundingChunks
+          .map((c) => c.web?.uri)
+          .filter((u): u is string => Boolean(u))
+      )
+    ).slice(0, 8);
+    const webSearchQueries = Array.isArray(groundingMeta?.webSearchQueries)
+      ? groundingMeta.webSearchQueries.filter(
+          (q): q is string => typeof q === "string" && q.trim().length > 0
+        )
+      : [];
+    const querySummary = `${linkedInQuery} | ${contactQuery}`;
     const estimatedUsd = tokensSent * 0.0000001 + tokensReceived * 0.0000004;
 
     const contacts: GeminiGroundedContactPerson[] = [];
@@ -195,17 +218,14 @@ Return ONLY a valid JSON block with this exact shape:
           ? c.email.trim().toLowerCase()
           : null;
       const linkedinProfileUrl = normalizeLinkedinPersonUrl(c.linkedinProfileUrl);
-      const phoneOrWhatsapp =
-        typeof c.phoneOrWhatsapp === "string" && c.phoneOrWhatsapp.replace(/\D/g, "").length >= 10
-          ? c.phoneOrWhatsapp.trim()
-          : null;
+      const validPersonPhone = normalizeIndianPhone(c.phoneOrWhatsapp);
 
       contacts.push({
         fullName,
         designation: c.designation?.trim() || "HR / Talent Acquisition",
         linkedinProfileUrl,
         email,
-        phoneOrWhatsapp,
+        phoneOrWhatsapp: validPersonPhone ? validPersonPhone.formatted : null,
         sourceNote:
           c.sourceNote?.trim() ||
           (groundingUrls.length > 0
@@ -220,11 +240,8 @@ Return ONLY a valid JSON block with this exact shape:
         : null;
     const domain =
       normalizeDomainHost(parsed?.domain) ?? normalizeDomainHost(website);
-    const companyPhone =
-      typeof parsed?.companyPhone === "string" &&
-      parsed.companyPhone.replace(/\D/g, "").length >= 10
-        ? parsed.companyPhone.trim()
-        : null;
+    const validCompanyPhone = normalizeIndianPhone(parsed?.companyPhone);
+    const companyPhone = validCompanyPhone ? validCompanyPhone.formatted : null;
 
     await recordApiUsage({
       provider: "gemini",
@@ -246,6 +263,7 @@ Return ONLY a valid JSON block with this exact shape:
       companyPhone,
       contacts: contacts.slice(0, 2),
       querySent: querySummary,
+      webSearchQueries,
       groundingUrls,
       totalTokens,
       estimatedUsd,
@@ -278,6 +296,8 @@ Return ONLY a valid JSON block with this exact shape:
     };
   }
 }
+
+export const geminiWebSearchEnrichment = groundCompanyContactsWithGemini;
 
 /**
  * Generates final personalized 3-sentence B2B outreach pitch using gemini-3.8-flash.

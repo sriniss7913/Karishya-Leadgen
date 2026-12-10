@@ -3,7 +3,13 @@ import net from "node:net";
 import { ApifyClient } from "apify-client";
 import { ApifyDeepScanStatus, PhoneRevealStatus } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
-import { calculateLeadScore, hasUrgencySignal } from "@/lib/normalize";
+import {
+  calculateLeadScore,
+  hasUrgencySignal,
+  normalizeIndianPhone,
+} from "@/lib/normalize";
+
+export { normalizeIndianPhone };
 import { formatInrFromUsd } from "@/lib/utils";
 import { recordApiUsage, recordAppLog } from "@/lib/telemetry";
 import { groundCompanyContactsWithGemini } from "@/services/geminiService";
@@ -275,7 +281,20 @@ async function crawlCompanyContactPages(baseUrlOrDomain: string): Promise<{
   );
 
   const emails = new Set<string>();
-  const phones = new Set<string>();
+  const mobilePhones: string[] = [];
+  const landlinePhones: string[] = [];
+  const seenPhoneDigits = new Set<string>();
+
+  const pushPhoneCandidate = (raw: string) => {
+    const norm = normalizeIndianPhone(raw);
+    if (!norm || seenPhoneDigits.has(norm.digits10)) return;
+    seenPhoneDigits.add(norm.digits10);
+    if (norm.isWhatsAppLikely) {
+      mobilePhones.push(norm.formatted);
+    } else {
+      landlinePhones.push(norm.formatted);
+    }
+  };
 
   const responses = await Promise.allSettled(
     candidateUrls.map(async (url) => {
@@ -318,22 +337,34 @@ async function crawlCompanyContactPages(baseUrlOrDomain: string): Promise<{
     const waMatches = html.match(/https?:\/\/wa\.me\/(\d{10,15})/gi) ?? [];
     for (const wa of waMatches) {
       const digits = wa.replace(/\D/g, "");
-      if (digits.length >= 10) phones.add(`+${digits}`);
+      if (digits.length >= 10) pushPhoneCandidate(`+${digits}`);
     }
 
-    const telMatches =
-      html.match(/(?:\+91[\s-]?)?[6-9]\d{4}[\s-]?\d{5}/g) ?? [];
-    for (const t of telMatches) {
-      const cleaned = t.trim();
-      if (cleaned.replace(/\D/g, "").length >= 10) {
-        phones.add(cleaned);
-      }
+    const telHrefMatches = html.match(/href=["']tel:([^"']+)["']/gi) ?? [];
+    for (const telHref of telHrefMatches) {
+      const rawTel = telHref.replace(/^href=["']tel:/i, "").replace(/["']$/, "");
+      pushPhoneCandidate(rawTel);
+    }
+
+    const mobileMatches =
+      html.match(/(?:\+91[\s.-]?)?[6-9]\d{4}[\s.-]?\d{5}/g) ?? [];
+    for (const t of mobileMatches) {
+      pushPhoneCandidate(t);
+    }
+
+    const stdMatches =
+      html.match(/(?:\+91[\s.-]?|0)\d{2,4}[\s.-]?\d{6,8}/g) ?? [];
+    for (const t of stdMatches) {
+      pushPhoneCandidate(t);
     }
   }
 
+  // Prioritize valid Indian 10-digit WhatsApp-likely mobiles before STD landlines
+  const orderedPhones = [...mobilePhones, ...landlinePhones];
+
   return {
     emails: Array.from(emails).slice(0, 5),
-    phones: Array.from(phones).slice(0, 3),
+    phones: orderedPhones.slice(0, 3),
   };
 }
 
@@ -367,9 +398,12 @@ function extractProfileContactFields(raw: Record<string, unknown>): {
     "whatsappNumber"
   );
   if (!phone && Array.isArray(raw.phones)) {
-    const first = raw.phones.find((p) => typeof p === "string" && p.trim());
+    const first = raw.phones.find(
+      (p) => typeof p === "string" && Boolean(normalizeIndianPhone(p))
+    );
     if (typeof first === "string") phone = first.trim();
   }
+  const normalizedPhone = normalizeIndianPhone(phone);
 
   const fullName =
     pick("fullName", "name") ||
@@ -384,7 +418,7 @@ function extractProfileContactFields(raw: Record<string, unknown>): {
     designation,
     linkedinUrl: linkedinUrl ? linkedinUrl.split("?")[0] : null,
     email: email ? email.toLowerCase() : null,
-    phoneOrWhatsapp: phone,
+    phoneOrWhatsapp: normalizedPhone ? normalizedPhone.formatted : null,
   };
 }
 
@@ -643,6 +677,7 @@ export async function runTier1ContactDiscovery(
 
     const costInr = formatInrFromUsd(geminiRes.estimatedUsd ?? 0);
     const groundingUrls = geminiRes.groundingUrls ?? [];
+    const webSearchQueries = geminiRes.webSearchQueries ?? [];
     await appendRunLog(searchRunId, {
       level: geminiRes.skipped ? "WARN" : "INFO",
       source: "GEMINI_SEARCH",
@@ -656,6 +691,7 @@ export async function runTier1ContactDiscovery(
       meta: {
         company: lead.companyName,
         querySent: geminiRes.querySent,
+        webSearchQueries,
         groundingUrls,
         domain: geminiRes.domain,
         website: geminiRes.website,

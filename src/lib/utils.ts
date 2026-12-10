@@ -123,3 +123,78 @@ export function formatPostedShortDate(
     year: "numeric",
   });
 }
+
+export function formatLeadPostedCell(
+  postedAt: string | Date | null | undefined,
+  postedTimeframe?: string | null
+): { text: string; isBuffer: boolean } {
+  const isBuffer = Boolean(
+    postedTimeframe && /\+3d buffer|\+1[–-]3d buffer/i.test(postedTimeframe)
+  );
+  const cleanedFrame = postedTimeframe
+    ? postedTimeframe.replace(/\s*·?\s*\+(?:1[–-])?3d buffer/gi, "").trim()
+    : "";
+
+  if (!postedAt) {
+    return {
+      text: cleanedFrame || "Recent (24h)",
+      isBuffer,
+    };
+  }
+
+  const date = typeof postedAt === "string" ? new Date(postedAt) : postedAt;
+  if (Number.isNaN(date.getTime())) {
+    return {
+      text: cleanedFrame || "Recent (24h)",
+      isBuffer,
+    };
+  }
+
+  const shortFullDate = date.toLocaleDateString("en-US", {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  });
+
+  const now = new Date();
+  const startOfToday = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate()
+  ).getTime();
+  const startOfTarget = new Date(
+    date.getFullYear(),
+    date.getMonth(),
+    date.getDate()
+  ).getTime();
+  const diffDays = Math.round((startOfToday - startOfTarget) / 86_400_000);
+
+  let relLabel = `${diffDays}d ago`;
+  if (diffDays <= 0) {
+    const diffHours = Math.max(
+      0,
+      Math.floor((now.getTime() - date.getTime()) / 3_600_000)
+    );
+    relLabel = diffHours > 0 && diffHours < 24 ? `${diffHours}h ago` : "Today";
+  }
+
+  return {
+    text: `${shortFullDate} (${relLabel})`,
+    isBuffer,
+  };
+}
+
+export function formatScrapedDateTime(
+  isoOrDate: string | Date | null | undefined
+): string {
+  if (!isoOrDate) return "—";
+  const date = typeof isoOrDate === "string" ? new Date(isoOrDate) : isoOrDate;
+  if (Number.isNaN(date.getTime())) return "—";
+  return date.toLocaleString("en-US", {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: true,
+  });
+}

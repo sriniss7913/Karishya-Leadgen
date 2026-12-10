@@ -101,7 +101,10 @@ export async function GET(req: NextRequest) {
       };
     }
     if (dateCutoff) {
-      signalFilter.postedAt = { gte: dateCutoff };
+      signalFilter.OR = [
+        { postedAt: { gte: dateCutoff } },
+        { postedAt: null, discoveredAt: { gte: dateCutoff } },
+      ];
     }
 
     if (Object.keys(signalFilter).length > 0) {
@@ -124,7 +127,16 @@ export async function GET(req: NextRequest) {
         where,
         include: {
           jobSignals: {
-            ...(dateCutoff ? { where: { postedAt: { gte: dateCutoff } } } : {}),
+            ...(dateCutoff
+              ? {
+                  where: {
+                    OR: [
+                      { postedAt: { gte: dateCutoff } },
+                      { postedAt: null, discoveredAt: { gte: dateCutoff } },
+                    ],
+                  },
+                }
+              : {}),
             orderBy: [{ postedAt: "desc" }, { discoveredAt: "desc" }],
           },
           decisionMakers: {
@@ -195,6 +207,16 @@ export async function GET(req: NextRequest) {
               : b.jobSignals[0]?.discoveredAt
               ? new Date(b.jobSignals[0].discoveredAt).getTime()
               : 0;
+            return bTs - aTs;
+          })
+        : sortByParam === "scrapedAt"
+        ? [...filteredLeads].sort((a, b) => {
+            const aTs = new Date(
+              a.jobSignals[0]?.discoveredAt ?? a.createdAt
+            ).getTime();
+            const bTs = new Date(
+              b.jobSignals[0]?.discoveredAt ?? b.createdAt
+            ).getTime();
             return bTs - aTs;
           })
         : filteredLeads;
