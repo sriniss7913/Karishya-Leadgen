@@ -6,6 +6,8 @@ import { prisma } from "@/lib/prisma";
 import {
   calculateLeadScore,
   hasUrgencySignal,
+  isAllowedSeniorDecisionMaker,
+  isValidDirectLinkedInProfileUrl,
   normalizeIndianPhone,
 } from "@/lib/normalize";
 
@@ -417,7 +419,7 @@ function extractProfileContactFields(raw: Record<string, unknown>): {
   return {
     fullName,
     designation,
-    linkedinUrl: linkedinUrl ? linkedinUrl.split("?")[0] : null,
+    linkedinUrl: isValidDirectLinkedInProfileUrl(linkedinUrl),
     email: email ? email.toLowerCase() : null,
     phoneOrWhatsapp: normalizedPhone ? normalizedPhone.formatted : null,
   };
@@ -757,6 +759,10 @@ export async function runTier1ContactDiscovery(
       }
 
       for (const person of geminiRes.contacts.slice(0, 2)) {
+        if (!isAllowedSeniorDecisionMaker(person.designation)) continue;
+        const verifiedLinkedinUrl = isValidDirectLinkedInProfileUrl(
+          person.linkedinProfileUrl
+        );
         let verifiedEmail: string | null = null;
         let verifiedEmailStatus: string | null = null;
         if (person.email) {
@@ -772,8 +778,8 @@ export async function runTier1ContactDiscovery(
           where: {
             companyLeadId: lead.id,
             OR: [
-              ...(person.linkedinProfileUrl
-                ? [{ linkedinProfileUrl: person.linkedinProfileUrl }]
+              ...(verifiedLinkedinUrl
+                ? [{ linkedinProfileUrl: verifiedLinkedinUrl }]
                 : []),
               { fullName: { equals: person.fullName, mode: "insensitive" } },
             ],
@@ -786,7 +792,7 @@ export async function runTier1ContactDiscovery(
               companyLeadId: lead.id,
               fullName: person.fullName,
               designation: person.designation,
-              linkedinProfileUrl: person.linkedinProfileUrl,
+              linkedinProfileUrl: verifiedLinkedinUrl,
               email: verifiedEmail,
               emailStatus: verifiedEmailStatus,
               phoneOrWhatsapp: person.phoneOrWhatsapp,
@@ -804,7 +810,7 @@ export async function runTier1ContactDiscovery(
             where: { id: existingDm.id },
             data: {
               linkedinProfileUrl:
-                existingDm.linkedinProfileUrl || person.linkedinProfileUrl,
+                existingDm.linkedinProfileUrl || verifiedLinkedinUrl,
               email: existingDm.email || verifiedEmail,
               emailStatus: existingDm.emailStatus || verifiedEmailStatus,
               phoneOrWhatsapp:
@@ -895,11 +901,11 @@ export async function runTier2ApifyProfileEnrichment(
   const linkedinUrls = Array.from(
     new Set([
       ...lead.decisionMakers
-        .map((d) => d.linkedinProfileUrl?.trim())
-        .filter((u): u is string => Boolean(u && /linkedin\.com\/in\//i.test(u))),
+        .map((d) => isValidDirectLinkedInProfileUrl(d.linkedinProfileUrl))
+        .filter((u): u is string => Boolean(u)),
       ...lead.jobSignals
-        .map((j) => j.jobPosterProfileUrl?.trim())
-        .filter((u): u is string => Boolean(u && /linkedin\.com\/in\//i.test(u))),
+        .map((j) => isValidDirectLinkedInProfileUrl(j.jobPosterProfileUrl))
+        .filter((u): u is string => Boolean(u)),
     ])
   ).slice(0, 2);
 
@@ -1035,6 +1041,12 @@ export async function runTier2ApifyProfileEnrichment(
         const extracted = extractProfileContactFields(
           rawItem as Record<string, unknown>
         );
+        if (
+          extracted.designation &&
+          !isAllowedSeniorDecisionMaker(extracted.designation)
+        ) {
+          continue;
+        }
         if (!extracted.email && !extracted.phoneOrWhatsapp) continue;
 
         let validEmail: string | null = null;

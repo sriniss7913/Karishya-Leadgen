@@ -71,6 +71,19 @@ export interface LeadUserRefDTO {
   email: string;
 }
 
+export interface OutreachLogDTO {
+  id: string;
+  companyLeadId: string;
+  recipientEmail: string;
+  stepNumber: number;
+  subject: string;
+  body: string;
+  status: string;
+  errorMessage?: string | null;
+  sentByUserId?: string | null;
+  sentAt: string;
+}
+
 export interface CompanyLeadDTO {
   id: string;
   companyName: string;
@@ -81,11 +94,15 @@ export interface CompanyLeadDTO {
   industry: string | null;
   industryDomain: string;
   companySize: string | null;
+  employeeCount?: number | null;
+  companySizeLabel?: string | null;
   isConsultancy: boolean;
   isBlacklisted: boolean;
   leadScore: number;
   status: LeadStatus;
   outreachPitch: string;
+  emailsSentCount?: number;
+  lastEmailedAt?: string | null;
   lastEnrichedAt: string | null;
   apifyDeepScanStatus: ApifyDeepScanStatus;
   apifyDeepScanError: string | null;
@@ -97,6 +114,7 @@ export interface CompanyLeadDTO {
   updatedAt: string;
   jobSignals: JobSignalDTO[];
   decisionMakers: DecisionMakerDTO[];
+  outreachLogs?: OutreachLogDTO[];
 }
 
 export interface SearchCampaignDTO {

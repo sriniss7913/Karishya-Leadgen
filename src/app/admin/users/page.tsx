@@ -28,6 +28,7 @@ import {
 } from "lucide-react";
 import type { PublicUserDTO } from "@/types/auth";
 import { AdminAiEnginePanel } from "@/components/AdminAiEnginePanel";
+import { AdminEmailSenderPanel } from "@/components/AdminEmailSenderPanel";
 import { AdminPipelineConfigPanel } from "@/components/AdminPipelineConfigPanel";
 import { AdminApiStatsPanel } from "@/components/AdminApiStatsPanel";
 import { AdminLogsPanel } from "@/components/AdminLogsPanel";
@@ -670,6 +671,7 @@ export default function AdminUsersPage() {
         {adminTab === "ai-engine" ? (
           <div className="space-y-6">
             <AdminPipelineConfigPanel />
+            <AdminEmailSenderPanel />
             <AdminAiEnginePanel />
           </div>
         ) : adminTab === "api-stats" ? (

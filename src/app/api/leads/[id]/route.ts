@@ -22,6 +22,7 @@ export async function GET(req: NextRequest, context: RouteContext) {
       include: {
         jobSignals: { orderBy: { discoveredAt: "desc" } },
         decisionMakers: { orderBy: { createdAt: "asc" } },
+        outreachLogs: { orderBy: [{ stepNumber: "asc" }, { sentAt: "desc" }] },
         createdByUser: { select: { id: true, fullName: true, email: true } },
         updatedByUser: { select: { id: true, fullName: true, email: true } },
       },
@@ -99,6 +100,7 @@ export async function PATCH(req: NextRequest, context: RouteContext) {
       include: {
         jobSignals: { orderBy: { discoveredAt: "desc" } },
         decisionMakers: { orderBy: { createdAt: "asc" } },
+        outreachLogs: { orderBy: [{ stepNumber: "asc" }, { sentAt: "desc" }] },
         createdByUser: { select: { id: true, fullName: true, email: true } },
         updatedByUser: { select: { id: true, fullName: true, email: true } },
       },

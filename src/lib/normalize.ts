@@ -212,6 +212,15 @@ export function formatWhatsAppNumber(rawPhone: string): string {
 }
 
 /**
+ * Creates a safe Google X-Ray / LinkedIn people search URL for senior leaders
+ * when no verified direct profile URL exists.
+ */
+export function buildSeniorLeaderLinkedInSearchUrl(companyName: string): string {
+  const query = `site:linkedin.com/in "${companyName}" (CEO OR Founder OR Owner OR "Head of Recruitment" OR "Talent Acquisition Head" OR "HR Head")`;
+  return `https://www.google.com/search?q=${encodeURIComponent(query)}`;
+}
+
+/**
  * Creates a safe LinkedIn people search URL as fallback when a direct profile URL is unavailable.
  */
 export function buildLinkedInPeopleSearchUrl(
@@ -220,6 +229,267 @@ export function buildLinkedInPeopleSearchUrl(
 ): string {
   const query = personName
     ? `${personName} ${companyName}`
-    : `${companyName} HR OR "Talent Acquisition"`;
+    : `${companyName} CEO OR Founder OR Head of Recruitment`;
   return `https://www.linkedin.com/search/results/people/?keywords=${encodeURIComponent(query)}`;
+}
+
+const DIRECT_LINKEDIN_PROFILE_REGEX =
+  /^https:\/\/(?:(?:www|in)\.)?linkedin\.com\/in\/([a-zA-Z0-9_%-]+)\/?$/i;
+
+const PLACEHOLDER_LINKEDIN_SLUGS = new Set([
+  "john-doe",
+  "jane-doe",
+  "example",
+  "sample",
+  "username",
+  "user",
+  "profile",
+  "slug",
+  "linkedin",
+  "unknown",
+  "null",
+  "undefined",
+  "name",
+  "firstname-lastname",
+]);
+
+/**
+ * Validates that a LinkedIn profile URL matches the strict direct /in/<slug> format
+ * and is not a guessed placeholder slug.
+ */
+export function isValidDirectLinkedInProfileUrl(
+  rawUrl: string | null | undefined
+): string | null {
+  if (!rawUrl || typeof rawUrl !== "string") return null;
+  const cleaned = rawUrl.trim().split("?")[0].split("#")[0].replace(/\/+$/, "");
+  const normalized = cleaned.replace(/^http:\/\//i, "https://");
+  const match = normalized.match(DIRECT_LINKEDIN_PROFILE_REGEX);
+  if (!match) return null;
+  const slug = match[1].toLowerCase();
+  if (slug.length < 3 || PLACEHOLDER_LINKEDIN_SLUGS.has(slug)) return null;
+  return normalized.startsWith("https://linkedin.com")
+    ? normalized.replace(/^https:\/\/linkedin\.com/i, "https://www.linkedin.com")
+    : normalized;
+}
+
+export const SME_SIZE_LABELS = [
+  "1-50",
+  "51-200",
+  "201-500",
+  "501-1000",
+  "1001-3000",
+] as const;
+
+export type SmeSizeLabel = (typeof SME_SIZE_LABELS)[number];
+
+export function bucketEmployeeCount(count: number): {
+  companySizeLabel: SmeSizeLabel | "3000+";
+  isEnterpriseOver3000: boolean;
+} {
+  if (count > 3000) {
+    return { companySizeLabel: "3000+", isEnterpriseOver3000: true };
+  }
+  if (count <= 50) return { companySizeLabel: "1-50", isEnterpriseOver3000: false };
+  if (count <= 200) return { companySizeLabel: "51-200", isEnterpriseOver3000: false };
+  if (count <= 500) return { companySizeLabel: "201-500", isEnterpriseOver3000: false };
+  if (count <= 1000) return { companySizeLabel: "501-1000", isEnterpriseOver3000: false };
+  return { companySizeLabel: "1001-3000", isEnterpriseOver3000: false };
+}
+
+/**
+ * Parses employee size strings (e.g. "10,000+ employees", "501-1000", "250") into
+ * numeric upper/representative count and canonical SME bucket.
+ */
+export function parseEmployeeCountAndLabel(
+  rawSize?: string | number | null
+): {
+  employeeCount: number | null;
+  companySizeLabel: string | null;
+  isEnterpriseOver3000: boolean;
+} {
+  if (typeof rawSize === "number" && Number.isFinite(rawSize) && rawSize > 0) {
+    const count = Math.round(rawSize);
+    const bucket = bucketEmployeeCount(count);
+    return {
+      employeeCount: count,
+      companySizeLabel: bucket.companySizeLabel,
+      isEnterpriseOver3000: bucket.isEnterpriseOver3000,
+    };
+  }
+
+  if (!rawSize || typeof rawSize !== "string") {
+    return { employeeCount: null, companySizeLabel: null, isEnterpriseOver3000: false };
+  }
+
+  const clean = rawSize.replace(/,/g, "").trim();
+  if (!clean) {
+    return { employeeCount: null, companySizeLabel: null, isEnterpriseOver3000: false };
+  }
+
+  const rangeMatch = clean.match(/(\d{1,7})\s*[-–to]+\s*(\d{1,7})/i);
+  if (rangeMatch) {
+    const min = Number.parseInt(rangeMatch[1], 10);
+    const max = Number.parseInt(rangeMatch[2], 10);
+    if (Number.isFinite(min) && Number.isFinite(max) && max > 0) {
+      if (min >= 3000 || max > 3000) {
+        return {
+          employeeCount: max,
+          companySizeLabel: "3000+",
+          isEnterpriseOver3000: true,
+        };
+      }
+      const bucket = bucketEmployeeCount(max);
+      return {
+        employeeCount: max,
+        companySizeLabel: bucket.companySizeLabel,
+        isEnterpriseOver3000: false,
+      };
+    }
+  }
+
+  const singleMatch = clean.match(/(\d{1,7})\s*\+?/);
+  if (singleMatch) {
+    const num = Number.parseInt(singleMatch[1], 10);
+    if (Number.isFinite(num) && num > 0) {
+      const hasPlus = clean.includes("+");
+      if (num > 3000 || (hasPlus && num >= 3000)) {
+        return {
+          employeeCount: num,
+          companySizeLabel: "3000+",
+          isEnterpriseOver3000: true,
+        };
+      }
+      const bucket = bucketEmployeeCount(num);
+      return {
+        employeeCount: num,
+        companySizeLabel: bucket.companySizeLabel,
+        isEnterpriseOver3000: bucket.isEnterpriseOver3000,
+      };
+    }
+  }
+
+  return { employeeCount: null, companySizeLabel: null, isEnterpriseOver3000: false };
+}
+
+const KNOWN_LARGE_ENTERPRISE_NAMES = new Set([
+  "tcs",
+  "tata consultancy services",
+  "infosys",
+  "wipro",
+  "cognizant",
+  "cognizant technology solutions",
+  "accenture",
+  "amazon",
+  "amazon development centre",
+  "amazon web services",
+  "google",
+  "capgemini",
+  "hcl",
+  "hcltech",
+  "hcl technologies",
+  "tech mahindra",
+  "deloitte",
+  "pwc",
+  "pricewaterhousecoopers",
+  "ey",
+  "ernst & young",
+  "ernst young",
+  "kpmg",
+  "ibm",
+  "microsoft",
+  "oracle",
+  "sap",
+  "ltimindtree",
+  "larsen & toubro",
+  "larsen toubro",
+  "genpact",
+  "mphasis",
+  "ntt data",
+  "flipkart",
+  "walmart",
+  "jpmorgan",
+  "jpmorgan chase",
+  "jp morgan",
+  "goldman sachs",
+  "morgan stanley",
+  "hdfc bank",
+  "icici bank",
+  "axis bank",
+  "state bank of india",
+  "reliance industries",
+  "bharti airtel",
+  "cisco",
+  "intel",
+  "nvidia",
+  "qualcomm",
+  "adobe",
+  "salesforce",
+  "siemens",
+  "robert bosch",
+  "honeywell",
+]);
+
+const KNOWN_ENTERPRISE_REGEX =
+  /\b(tata\s+consultancy\s+services|tcs|infosys|wipro|cognizant|accenture|amazon|google|capgemini|hcltech|hcl\s+technologies|tech\s+mahindra|deloitte|pricewaterhousecoopers|pwc|ernst\s*(?:&|and)?\s*young|kpmg|ltimindtree|larsen\s*(?:&|and)?\s*toubro|ibm|microsoft|oracle)\b/i;
+
+export function isKnownLargeEnterprise(
+  companyName: string,
+  rawSize?: string | number | null
+): {
+  rejected: boolean;
+  employeeCount: number | null;
+  companySizeLabel: string | null;
+  reason?: string;
+} {
+  const parsed = parseEmployeeCountAndLabel(rawSize);
+  const norm = normalizeCompanyName(companyName);
+
+  if (
+    KNOWN_LARGE_ENTERPRISE_NAMES.has(norm) ||
+    KNOWN_ENTERPRISE_REGEX.test(companyName)
+  ) {
+    return {
+      rejected: true,
+      employeeCount: parsed.employeeCount ?? 5000,
+      companySizeLabel: "3000+",
+      reason: "Known MNC / Enterprise (>= 3,000 employees)",
+    };
+  }
+
+  if (parsed.isEnterpriseOver3000) {
+    return {
+      rejected: true,
+      employeeCount: parsed.employeeCount,
+      companySizeLabel: "3000+",
+      reason: `Enterprise > 3,000 employees (${parsed.employeeCount ?? "3000+"})`,
+    };
+  }
+
+  return {
+    rejected: false,
+    employeeCount: parsed.employeeCount,
+    companySizeLabel: parsed.companySizeLabel,
+  };
+}
+
+const DISALLOWED_ROLE_KEYWORDS =
+  /\b(intern|trainee|apprentice|student|fresher|software\s+engineer|developer|programmer|qa\s+engineer|devops|architect|data\s+analyst|business\s+analyst|sales\s+executive|account\s+executive|customer\s+support|hr\s+executive|talent\s+acquisition\s+(?:executive|specialist|coordinator)|technical\s+recruiter|it\s+recruiter|recruitment\s+executive|junior\s+hr|hr\s+coordinator|hr\s+assistant|candidate|engineering\s+manager|project\s+manager|product\s+manager|delivery\s+manager|sales\s+manager)\b/i;
+
+const ALLOWED_SENIOR_ROLE_KEYWORDS =
+  /\b(ceo|chief\s+executive\s+officer|founder|co-?founder|owner|proprietor|managing\s+director|director|vp\s+(?:of\s+)?hr|vice\s+president\s+(?:of\s+)?hr|head\s+of\s+hr|hr\s+head|head\s+of\s+(?:human\s+resources|recruitment|recruiting|talent\s+acquisition|people)|talent\s+acquisition\s+(?:head|manager)|ta\s+(?:head|manager)|hr\s+manager|human\s+resources\s+manager|chro|chief\s+people\s+officer|chief\s+human\s+resources\s+officer)\b/i;
+
+/**
+ * Strictly accepts only senior C-Suite / Founder / Owner / Head of HR / Recruitment / HR Manager titles.
+ * Rejects individual contributors, engineers, interns, junior HR/recruiters, and unrelated staff.
+ */
+export function isAllowedSeniorDecisionMaker(
+  designation: string | null | undefined
+): boolean {
+  if (!designation || typeof designation !== "string") return false;
+  const clean = designation.trim();
+  if (!clean) return false;
+  if (DISALLOWED_ROLE_KEYWORDS.test(clean) && !/\b(ceo|founder|co-?founder|owner|managing\s+director|vp\s+hr|head\s+of\s+(?:hr|recruitment|talent\s+acquisition)|hr\s+head|chro)\b/i.test(clean)) {
+    return false;
+  }
+  return ALLOWED_SENIOR_ROLE_KEYWORDS.test(clean);
 }

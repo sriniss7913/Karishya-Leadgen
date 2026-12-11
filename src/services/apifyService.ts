@@ -11,7 +11,11 @@ import {
   buildPortalQueries,
   type PortalQueryPlan,
 } from "@/config/domainRoleExpansions";
-import { normalizeIndianPhone } from "@/lib/normalize";
+import {
+  isKnownLargeEnterprise,
+  isValidDirectLinkedInProfileUrl,
+  normalizeIndianPhone,
+} from "@/lib/normalize";
 import {
   DEFAULT_PIPELINE_CONFIG,
   type PerActorRawLimitMap,
@@ -90,6 +94,8 @@ export interface ApifyJobItem {
   jobPosterProfileUrl: string | null;
   posterEmail?: string | null;
   posterPhone?: string | null;
+  rawCompanySize?: string | null;
+  rawEmployeeCount?: number | null;
 }
 
 export interface ApifyExtractionParams {
@@ -341,13 +347,31 @@ export function normalizeApifyRecord(
     ) ||
     (venueObj ? pickStr(venueObj, "contactName", "name") : null);
 
-  const jobPosterProfileUrl = pickStr(
-    raw,
-    "posterProfileUrl",
-    "jobPosterProfileUrl",
-    "recruiterProfileUrl",
-    "hiringManagerUrl"
+  const jobPosterProfileUrl = isValidDirectLinkedInProfileUrl(
+    pickStr(
+      raw,
+      "posterProfileUrl",
+      "jobPosterProfileUrl",
+      "recruiterProfileUrl",
+      "hiringManagerUrl"
+    )
   );
+
+  const rawCompanySize = pickStr(
+    raw,
+    "companySize",
+    "companyEmployees",
+    "employees",
+    "size"
+  );
+  const rawEmployeeCount =
+    typeof raw.companyEmployeesCount === "number"
+      ? raw.companyEmployeesCount
+      : typeof raw.employeesCount === "number"
+      ? raw.employeesCount
+      : typeof raw.employeeCount === "number"
+      ? raw.employeeCount
+      : null;
 
   const companyWebsite = pickStr(raw, "companyWebsite", "companyUrl", "website");
   const companyLinkedinUrl = pickStr(
@@ -426,6 +450,8 @@ export function normalizeApifyRecord(
     jobPosterProfileUrl,
     posterEmail: posterEmail ? posterEmail.toLowerCase() : null,
     posterPhone: validPosterPhone ? validPosterPhone.formatted : null,
+    rawCompanySize,
+    rawEmployeeCount,
   };
 }
 
@@ -961,6 +987,26 @@ export async function extractJobsViaApify(
           );
           if (!mapped) continue;
           validSchemaCount += 1;
+
+          const enterpriseCheck = isKnownLargeEnterprise(
+            mapped.companyName,
+            mapped.rawEmployeeCount ?? mapped.rawCompanySize
+          );
+          if (enterpriseCheck.rejected) {
+            await appendRunLog(params.searchRunId, {
+              level: "INFO",
+              source: "FILTER",
+              message: `[FILTER] Dropped ${mapped.companyName} (${
+                enterpriseCheck.reason || "Enterprise > 3,000 employees"
+              })`,
+              meta: {
+                company: mapped.companyName,
+                portal,
+                employeeCount: enterpriseCheck.employeeCount,
+              },
+            });
+            continue;
+          }
 
           if (
             queryPlan.usedExplicitRoles &&

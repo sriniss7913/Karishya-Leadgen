@@ -27,9 +27,14 @@ import type { CompanyLeadDTO, LeadStatus } from "@/types/leads";
 import { PortalBadge } from "@/components/PortalBadge";
 import { LeadScoreBadge, LeadStatusBadge } from "@/components/LeadStatusBadge";
 import {
-  buildLinkedInPeopleSearchUrl,
+  buildSeniorLeaderLinkedInSearchUrl,
   formatWhatsAppNumber,
+  isValidDirectLinkedInProfileUrl,
 } from "@/lib/normalize";
+import {
+  FOLLOWUP_STEP_TEMPLATES,
+  renderOutreachTemplate,
+} from "@/lib/emailTemplates";
 import { buildStaticOutreachTemplate } from "@/lib/industryDomains";
 import {
   STATUS_OPTIONS,
@@ -98,6 +103,11 @@ export function LeadDossierDrawer({
   const [isBlacklisting, setIsBlacklisting] = useState(false);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [atsExportJson, setAtsExportJson] = useState<string | null>(null);
+  const [activeFollowupStep, setActiveFollowupStep] = useState<1 | 2 | 3>(1);
+  const [followupRecipient, setFollowupRecipient] = useState("");
+  const [followupSubject, setFollowupSubject] = useState("");
+  const [followupBody, setFollowupBody] = useState("");
+  const [isSendingFollowup, setIsSendingFollowup] = useState(false);
 
   useEffect(() => {
     if (lead) {
@@ -116,6 +126,40 @@ export function LeadDossierDrawer({
       setAtsExportJson(null);
       setConfirmApolloOpen(false);
       setIncludePhoneReveal(false);
+
+      const gmailDm = lead.decisionMakers.find((d) =>
+        d.email?.toLowerCase().endsWith("@gmail.com")
+      );
+      const anyEmailDm = lead.decisionMakers.find((d) =>
+        Boolean(d.email?.trim())
+      );
+      setFollowupRecipient(
+        gmailDm?.email?.trim() || anyEmailDm?.email?.trim() || ""
+      );
+
+      const sentSteps = new Set(
+        (lead.outreachLogs ?? [])
+          .filter((l) => l.status === "SENT")
+          .map((l) => l.stepNumber)
+      );
+      const nextStep: 1 | 2 | 3 = !sentSteps.has(1)
+        ? 1
+        : !sentSteps.has(2)
+        ? 2
+        : 3;
+      setActiveFollowupStep(nextStep);
+      const tpl =
+        FOLLOWUP_STEP_TEMPLATES.find((t) => t.stepNumber === nextStep) ??
+        FOLLOWUP_STEP_TEMPLATES[0];
+      const vars = {
+        companyName: lead.companyName,
+        contactName: lead.decisionMakers[0]?.fullName ?? null,
+        jobTitle: lead.jobSignals[0]?.jobTitle ?? null,
+        industryDomain: lead.industryDomain,
+        location: lead.jobSignals[0]?.location ?? "India",
+      };
+      setFollowupSubject(renderOutreachTemplate(tpl.subjectTemplate, vars));
+      setFollowupBody(renderOutreachTemplate(tpl.bodyTemplate, vars));
     }
   }, [lead]);
 
@@ -636,9 +680,12 @@ export function LeadDossierDrawer({
             ) : (
               <div className="space-y-2.5">
                 {lead.decisionMakers.map((dm) => {
+                  const verifiedUrl = isValidDirectLinkedInProfileUrl(
+                    dm.linkedinProfileUrl
+                  );
                   const linkedinHref =
-                    dm.linkedinProfileUrl ||
-                    buildLinkedInPeopleSearchUrl(lead.companyName, dm.fullName);
+                    verifiedUrl ||
+                    buildSeniorLeaderLinkedInSearchUrl(lead.companyName);
 
                   return (
                     <div
@@ -661,7 +708,7 @@ export function LeadDossierDrawer({
                           className="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-medium text-blue-700 hover:bg-blue-100"
                         >
                           <LinkedInIcon className="h-3.5 w-3.5" />
-                          {dm.linkedinProfileUrl ? "Profile" : "Search LinkedIn"}
+                          {verifiedUrl ? "Profile" : "LinkedIn Search"}
                         </a>
                       </div>
 
@@ -758,6 +805,183 @@ export function LeadDossierDrawer({
                 })}
               </div>
             )}
+          </section>
+
+          {/* 3-Step Follow-Up Email Sequence */}
+          <section className="space-y-3 rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+                  <Mail className="h-4 w-4 text-indigo-600" />
+                  Follow-Up Emails (3 Steps)
+                </h3>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  Track and dispatch sequential 3-step outreach directly from your Admin-configured sender email.
+                </p>
+              </div>
+              <span
+                className={cn(
+                  "rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-semibold",
+                  (lead.emailsSentCount ?? 0) > 0
+                    ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                    : "border-slate-200 bg-slate-100 text-slate-600"
+                )}
+              >
+                {Math.min(lead.emailsSentCount ?? 0, 3)}/3 Sent
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+              {FOLLOWUP_STEP_TEMPLATES.map((tpl) => {
+                const sentLog = (lead.outreachLogs ?? []).find(
+                  (l) => l.stepNumber === tpl.stepNumber && l.status === "SENT"
+                );
+                const selected = activeFollowupStep === tpl.stepNumber;
+                return (
+                  <button
+                    key={tpl.stepNumber}
+                    type="button"
+                    onClick={() => {
+                      setActiveFollowupStep(tpl.stepNumber);
+                      if (sentLog) {
+                        setFollowupSubject(sentLog.subject);
+                        setFollowupBody(sentLog.body);
+                      } else {
+                        const vars = {
+                          companyName: lead.companyName,
+                          contactName: lead.decisionMakers[0]?.fullName ?? null,
+                          jobTitle: lead.jobSignals[0]?.jobTitle ?? null,
+                          industryDomain: lead.industryDomain,
+                          location: lead.jobSignals[0]?.location ?? "India",
+                        };
+                        setFollowupSubject(
+                          renderOutreachTemplate(tpl.subjectTemplate, vars)
+                        );
+                        setFollowupBody(
+                          renderOutreachTemplate(tpl.bodyTemplate, vars)
+                        );
+                      }
+                    }}
+                    className={cn(
+                      "rounded-lg border p-2.5 text-left transition",
+                      selected
+                        ? "border-indigo-500 bg-indigo-50/70 ring-1 ring-indigo-500/20"
+                        : "border-slate-200 bg-slate-50/70 hover:bg-slate-100"
+                    )}
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-xs font-semibold text-slate-900">
+                        {tpl.shortTitle}
+                      </span>
+                      {sentLog && (
+                        <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[9px] font-semibold text-emerald-800">
+                          Sent
+                        </span>
+                      )}
+                    </div>
+                    <div className="mt-0.5 text-[10px] text-slate-500 truncate">
+                      {sentLog
+                        ? `Sent on ${new Date(sentLog.sentAt).toLocaleDateString("en-IN", {
+                            month: "short",
+                            day: "numeric",
+                          })}`
+                        : tpl.subtitle}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <div className="space-y-1">
+                <label className="block text-[11px] font-semibold text-slate-600">
+                  Recipient Email
+                </label>
+                <input
+                  type="email"
+                  value={followupRecipient}
+                  onChange={(e) => setFollowupRecipient(e.target.value)}
+                  placeholder="founder@company.com or hr@gmail.com"
+                  className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-mono text-xs text-slate-800 focus:border-indigo-500 focus:bg-white focus:outline-none"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="block text-[11px] font-semibold text-slate-600">
+                  Email Subject
+                </label>
+                <input
+                  type="text"
+                  value={followupSubject}
+                  onChange={(e) => setFollowupSubject(e.target.value)}
+                  className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-800 focus:border-indigo-500 focus:bg-white focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <textarea
+              rows={5}
+              value={followupBody}
+              onChange={(e) => setFollowupBody(e.target.value)}
+              className="w-full rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-800 leading-relaxed focus:border-indigo-500 focus:bg-white focus:outline-none"
+            />
+
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] text-slate-500">
+                {lead.lastEmailedAt
+                  ? `Last emailed ${formatRelativeDate(lead.lastEmailedAt)}`
+                  : "No follow-up email sent yet"}
+              </span>
+              <button
+                type="button"
+                disabled={isSendingFollowup || !followupRecipient.trim()}
+                onClick={async () => {
+                  setIsSendingFollowup(true);
+                  setActionNotice(null);
+                  try {
+                    const res = await fetch(
+                      `/api/leads/${lead.id}/send-followup`,
+                      {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({
+                          stepNumber: activeFollowupStep,
+                          recipientEmail: followupRecipient.trim(),
+                          subject: followupSubject,
+                          body: followupBody,
+                        }),
+                      }
+                    );
+                    const data = await res.json();
+                    if (data.lead) {
+                      onLeadUpdated(data.lead);
+                    }
+                    if (!res.ok) {
+                      setActionNotice(
+                        data.error || "Failed to send follow-up email."
+                      );
+                      return;
+                    }
+                    setActionNotice(
+                      `Follow-Up ${activeFollowupStep} sent to ${followupRecipient.trim()}.`
+                    );
+                  } catch {
+                    setActionNotice("Network error while sending follow-up email.");
+                  } finally {
+                    setIsSendingFollowup(false);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-indigo-700 disabled:opacity-50"
+              >
+                {isSendingFollowup ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Send className="h-3.5 w-3.5" />
+                )}
+                {isSendingFollowup
+                  ? "Sending..."
+                  : `Send Follow-Up ${activeFollowupStep}`}
+              </button>
+            </div>
           </section>
 
           {/* One-Click Outreach Box */}

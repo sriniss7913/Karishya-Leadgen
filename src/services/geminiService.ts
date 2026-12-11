@@ -1,5 +1,9 @@
 import { GoogleGenAI } from "@google/genai";
-import { normalizeIndianPhone } from "@/lib/normalize";
+import {
+  isAllowedSeniorDecisionMaker,
+  isValidDirectLinkedInProfileUrl,
+  normalizeIndianPhone,
+} from "@/lib/normalize";
 import { recordApiUsage, recordAppLog } from "@/lib/telemetry";
 
 /**
@@ -80,13 +84,22 @@ function normalizeDomainHost(raw?: string | null): string | null {
   }
 }
 
-function normalizeLinkedinPersonUrl(raw?: string | null): string | null {
-  if (!raw) return null;
-  const trimmed = raw.trim();
-  const match = trimmed.match(
-    /https?:\/\/(?:[a-z]+\.)?linkedin\.com\/in\/[a-zA-Z0-9_%-]+/i
+function normalizeLinkedinPersonUrl(
+  raw: string | null | undefined,
+  groundingUrls: string[]
+): string | null {
+  const validDirect = isValidDirectLinkedInProfileUrl(raw);
+  if (!validDirect) return null;
+  if (groundingUrls.length === 0) return null;
+
+  const slug = validDirect.split("/in/")[1]?.toLowerCase() ?? "";
+  const exactInChunks = groundingUrls.some((u) =>
+    u.toLowerCase().includes(`/in/${slug}`)
   );
-  return match ? match[0] : null;
+  const hasGroundedSearchResult = groundingUrls.some((u) =>
+    /linkedin\.com|vertexaisearch\.cloud\.google\.com/i.test(u)
+  );
+  return exactInChunks || hasGroundedSearchResult ? validDirect : null;
 }
 
 /**
@@ -119,7 +132,7 @@ export async function groundCompanyContactsWithGemini(params: {
       ? params.openRoles.slice(0, 3).join(", ")
       : "open positions";
 
-  const linkedInQuery = `"${params.companyName}" HR OR "Talent Acquisition" OR Founder site:linkedin.com/in`;
+  const linkedInQuery = `site:linkedin.com/in "${params.companyName}" (CEO OR Founder OR Owner OR "Head of Recruitment" OR "Talent Acquisition Head" OR "HR Head")`;
   const contactQuery = `"${params.companyName}" "${locationHint}" HR contact OR careers email OR phone`;
 
   const prompt = `Use the Google Search tool right now to run real web searches for "${params.companyName}" (Location: ${locationHint}, Hiring for: ${rolesHint}${
@@ -132,7 +145,9 @@ Execute Google Searches equivalent to:
 
 Extract ONLY real, publicly indexed results verified in Google Search grounding:
 1. Official company website URL and clean domain name, plus any valid Indian (+91) HR/office mobile or landline number (NO 1800/1860 toll-free numbers, NO repeated dummy digits like 9999999999, NO US/non-Indian area codes).
-2. Up to 2 real HR Managers, Talent Acquisition Leads, Recruiters, or Founders working at "${params.companyName}", including their exact "https://www.linkedin.com/in/..." profile URL from search results and any publicly visible corporate email or +91 phone.
+2. Up to 2 SENIOR decision-makers ONLY working at "${params.companyName}" with one of these allowed titles: CEO, Chief Executive Officer, Founder, Co-Founder, Owner, Managing Director, Director, VP HR, Head of HR, HR Head, Head of Recruitment, Head of Talent Acquisition, Talent Acquisition Manager, or HR Manager.
+   - STRICTLY REJECT individual contributors, software engineers, interns, trainees, junior HR executives, or general recruiters.
+   - ONLY include "linkedinProfileUrl" if the exact "https://www.linkedin.com/in/..." URL literally appeared in the Google Search results. NEVER guess or fabricate a LinkedIn slug — return null if unverified.
 
 Do NOT fabricate emails, phone numbers, or LinkedIn URLs. If unknown, return null.
 
@@ -144,7 +159,7 @@ Return ONLY a valid JSON block with this exact shape:
   "contacts": [
     {
       "fullName": "Full Name",
-      "designation": "HR Manager | Talent Acquisition | Founder",
+      "designation": "CEO | Founder | Head of HR | Head of Recruitment | HR Manager",
       "linkedinProfileUrl": "https://www.linkedin.com/in/..." | null,
       "email": "name@company.com" | null,
       "phoneOrWhatsapp": "+91..." | null,
@@ -213,16 +228,23 @@ Return ONLY a valid JSON block with this exact shape:
     for (const c of parsed?.contacts ?? []) {
       const fullName = c.fullName?.trim();
       if (!fullName || fullName.length < 2) continue;
+      const designation = c.designation?.trim() || "";
+      if (!isAllowedSeniorDecisionMaker(designation)) {
+        continue;
+      }
       const email =
         typeof c.email === "string" && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(c.email.trim())
           ? c.email.trim().toLowerCase()
           : null;
-      const linkedinProfileUrl = normalizeLinkedinPersonUrl(c.linkedinProfileUrl);
+      const linkedinProfileUrl = normalizeLinkedinPersonUrl(
+        c.linkedinProfileUrl,
+        groundingUrls
+      );
       const validPersonPhone = normalizeIndianPhone(c.phoneOrWhatsapp);
 
       contacts.push({
         fullName,
-        designation: c.designation?.trim() || "HR / Talent Acquisition",
+        designation,
         linkedinProfileUrl,
         email,
         phoneOrWhatsapp: validPersonPhone ? validPersonPhone.formatted : null,

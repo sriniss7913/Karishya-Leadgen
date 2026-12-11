@@ -34,10 +34,14 @@ export async function GET(req: NextRequest) {
     const blacklistedParam = sp.get("blacklisted");
     const postedWithinParam = sp.get("postedWithin");
     const industryDomainParam = sp.get("industryDomain");
+    const employeeSizeParam = sp.get("employeeSize");
+    const under3000Param = sp.get("under3000");
+    const gmailOnlyParam = sp.get("gmailOnly");
     const sortByParam = sp.get("sortBy");
 
     const isBlacklisted = blacklistedParam === "true";
 
+    const andClauses: Prisma.CompanyLeadWhereInput[] = [];
     const where: Prisma.CompanyLeadWhereInput = {
       isBlacklisted,
     };
@@ -61,23 +65,61 @@ export async function GET(req: NextRequest) {
       }
     }
 
+    const SME_BUCKET_BOUNDS: Record<string, [number, number]> = {
+      "1-50": [1, 50],
+      "51-200": [51, 200],
+      "201-500": [201, 500],
+      "501-1000": [501, 1000],
+      "1001-3000": [1001, 3000],
+    };
+
+    if (employeeSizeParam && SME_BUCKET_BOUNDS[employeeSizeParam]) {
+      const [minEmp, maxEmp] = SME_BUCKET_BOUNDS[employeeSizeParam];
+      andClauses.push({
+        OR: [
+          { companySizeLabel: employeeSizeParam },
+          { employeeCount: { gte: minEmp, lte: maxEmp } },
+        ],
+      });
+    } else if (under3000Param !== "false") {
+      andClauses.push({
+        OR: [{ employeeCount: null }, { employeeCount: { lte: 3000 } }],
+      });
+    }
+
+    if (gmailOnlyParam === "true") {
+      andClauses.push({
+        decisionMakers: {
+          some: {
+            email: { endsWith: "@gmail.com", mode: "insensitive" },
+          },
+        },
+      });
+    }
+
     if (searchParam && searchParam.trim()) {
       const q = searchParam.trim();
-      where.OR = [
-        { companyName: { contains: q, mode: "insensitive" } },
-        { industry: { contains: q, mode: "insensitive" } },
-        { industryDomain: { contains: q, mode: "insensitive" } },
-        {
-          jobSignals: {
-            some: { jobTitle: { contains: q, mode: "insensitive" } },
+      andClauses.push({
+        OR: [
+          { companyName: { contains: q, mode: "insensitive" } },
+          { industry: { contains: q, mode: "insensitive" } },
+          { industryDomain: { contains: q, mode: "insensitive" } },
+          {
+            jobSignals: {
+              some: { jobTitle: { contains: q, mode: "insensitive" } },
+            },
           },
-        },
-        {
-          decisionMakers: {
-            some: { fullName: { contains: q, mode: "insensitive" } },
+          {
+            decisionMakers: {
+              some: { fullName: { contains: q, mode: "insensitive" } },
+            },
           },
-        },
-      ];
+        ],
+      });
+    }
+
+    if (andClauses.length > 0) {
+      where.AND = andClauses;
     }
 
     const postedWithin =
@@ -141,6 +183,9 @@ export async function GET(req: NextRequest) {
           },
           decisionMakers: {
             orderBy: { createdAt: "asc" },
+          },
+          outreachLogs: {
+            orderBy: [{ stepNumber: "asc" }, { sentAt: "desc" }],
           },
           createdByUser: {
             select: { id: true, fullName: true, email: true },

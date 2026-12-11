@@ -35,6 +35,7 @@ import type {
 } from "@/types/leads";
 import { DiscoveryPanel } from "@/components/DiscoveryPanel";
 import { LeadDossierDrawer } from "@/components/LeadDossierDrawer";
+import { BulkEmailModal } from "@/components/BulkEmailModal";
 import { CampaignsBlacklistManager } from "@/components/CampaignsBlacklistManager";
 import { PortalBadge } from "@/components/PortalBadge";
 import { LeadScoreBadge, LeadStatusBadge } from "@/components/LeadStatusBadge";
@@ -42,7 +43,7 @@ import {
   CANONICAL_INDUSTRY_DOMAINS,
   buildStaticOutreachTemplate,
 } from "@/lib/industryDomains";
-import { formatWhatsAppNumber } from "@/lib/normalize";
+import { SME_SIZE_LABELS, formatWhatsAppNumber } from "@/lib/normalize";
 import {
   DEFAULT_GEMINI_MODEL,
   PORTAL_OPTIONS,
@@ -94,10 +95,14 @@ export default function DashboardPage() {
   const [locationFilter, setLocationFilter] = useState("");
   const [minScoreFilter, setMinScoreFilter] = useState("0");
   const [postedWithinFilter, setPostedWithinFilter] = useState("ALL");
+  const [employeeSizeFilter, setEmployeeSizeFilter] = useState("ALL_SME");
+  const [under3000Only, setUnder3000Only] = useState(true);
+  const [gmailOnly, setGmailOnly] = useState(false);
   const [searchFilter, setSearchFilter] = useState("");
   const [sortBy, setSortBy] = useState<"score" | "postedAt" | "scrapedAt">("postedAt");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [bulkDeleting, setBulkDeleting] = useState(false);
+  const [bulkEmailOpen, setBulkEmailOpen] = useState(false);
   const [removingLeadId, setRemovingLeadId] = useState<string | null>(null);
 
   const redirectToLogin = useCallback(async () => {
@@ -159,6 +164,13 @@ export default function DashboardPage() {
       if (locationFilter.trim()) params.set("location", locationFilter.trim());
       if (minScoreFilter !== "0") params.set("minScore", minScoreFilter);
       if (postedWithinFilter !== "ALL") params.set("postedWithin", postedWithinFilter);
+      if (employeeSizeFilter !== "ALL" && employeeSizeFilter !== "ALL_SME") {
+        params.set("employeeSize", employeeSizeFilter);
+      }
+      params.set("under3000", under3000Only ? "true" : "false");
+      if (gmailOnly) {
+        params.set("gmailOnly", "true");
+      }
       if (searchFilter.trim()) params.set("search", searchFilter.trim());
       params.set("sortBy", sortBy);
 
@@ -189,6 +201,9 @@ export default function DashboardPage() {
     locationFilter,
     minScoreFilter,
     postedWithinFilter,
+    employeeSizeFilter,
+    under3000Only,
+    gmailOnly,
     searchFilter,
     sortBy,
     redirectToLogin,
@@ -751,6 +766,57 @@ export default function DashboardPage() {
                     </select>
 
                     <select
+                      value={employeeSizeFilter}
+                      onChange={(e) => {
+                        const next = e.target.value;
+                        setEmployeeSizeFilter(next);
+                        if (next === "ALL") {
+                          setUnder3000Only(false);
+                        } else {
+                          setUnder3000Only(true);
+                        }
+                      }}
+                      className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 focus:border-indigo-500 focus:outline-none"
+                      aria-label="Filter by Employee Size"
+                    >
+                      <option value="ALL_SME">All SME (&lt; 3,000)</option>
+                      {SME_SIZE_LABELS.map((size) => (
+                        <option key={size} value={size}>
+                          {size} employees
+                        </option>
+                      ))}
+                      <option value="ALL">Any Size</option>
+                    </select>
+
+                    <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50">
+                      <input
+                        type="checkbox"
+                        checked={under3000Only}
+                        onChange={(e) => {
+                          const checked = e.target.checked;
+                          setUnder3000Only(checked);
+                          if (!checked && employeeSizeFilter === "ALL_SME") {
+                            setEmployeeSizeFilter("ALL");
+                          } else if (checked && employeeSizeFilter === "ALL") {
+                            setEmployeeSizeFilter("ALL_SME");
+                          }
+                        }}
+                        className="h-3.5 w-3.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                      />
+                      <span>&lt; 3,000 Employees</span>
+                    </label>
+
+                    <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50">
+                      <input
+                        type="checkbox"
+                        checked={gmailOnly}
+                        onChange={(e) => setGmailOnly(e.target.checked)}
+                        className="h-3.5 w-3.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                      />
+                      <span>Gmail IDs Only (@gmail.com)</span>
+                    </label>
+
+                    <select
                       value={sortBy}
                       onChange={(e) =>
                         setSortBy(
@@ -764,6 +830,29 @@ export default function DashboardPage() {
                       <option value="scrapedAt">Sort: Newest Scraped</option>
                       <option value="score">Sort: Lead Score</option>
                     </select>
+
+                    {viewMode === "table" && leads.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={toggleSelectAll}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700"
+                      >
+                        <input
+                          type="checkbox"
+                          readOnly
+                          checked={
+                            leads.length > 0 &&
+                            selectedIds.length === leads.length
+                          }
+                          className="pointer-events-none h-3.5 w-3.5 rounded border-slate-300 text-indigo-600"
+                        />
+                        <span>
+                          {selectedIds.length === leads.length
+                            ? "Deselect Filtered"
+                            : `Select All Filtered (${leads.length})`}
+                        </span>
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>
@@ -789,7 +878,16 @@ export default function DashboardPage() {
                     </button>
                   </div>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setBulkEmailOpen(true)}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-indigo-700"
+                    >
+                      <Mail className="h-3.5 w-3.5" />
+                      Send Bulk Email ({selectedIds.length} selected)
+                    </button>
+
                     <button
                       type="button"
                       disabled={exportingCsv}
@@ -1035,6 +1133,11 @@ export default function DashboardPage() {
                                     {lead.jobSignals.length}{" "}
                                     {lead.jobSignals.length === 1 ? "role" : "roles"}
                                   </span>
+                                  {(lead.companySizeLabel || lead.companySize) && (
+                                    <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
+                                      {lead.companySizeLabel || lead.companySize}
+                                    </span>
+                                  )}
                                   {uniquePortals.slice(0, 2).map((portal) => (
                                     <PortalBadge
                                       key={portal}
@@ -1130,6 +1233,26 @@ export default function DashboardPage() {
                                 <div className="flex flex-col items-start gap-1">
                                   <LeadStatusBadge status={lead.status} />
                                   <LeadScoreBadge score={lead.leadScore} />
+                                  <span
+                                    title={
+                                      lead.lastEmailedAt
+                                        ? `Last emailed ${new Date(
+                                            lead.lastEmailedAt
+                                          ).toLocaleString("en-IN")}`
+                                        : "No follow-up emails sent yet"
+                                    }
+                                    className={cn(
+                                      "inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold",
+                                      (lead.emailsSentCount ?? 0) >= 3
+                                        ? "bg-emerald-100 text-emerald-800"
+                                        : (lead.emailsSentCount ?? 0) > 0
+                                        ? "bg-indigo-100 text-indigo-800"
+                                        : "bg-slate-100 text-slate-600"
+                                    )}
+                                  >
+                                    <Mail className="h-2.5 w-2.5" />
+                                    {Math.min(lead.emailsSentCount ?? 0, 3)}/3 Sent
+                                  </span>
                                 </div>
                               </td>
 
@@ -1205,6 +1328,17 @@ export default function DashboardPage() {
         onLeadUpdated={handleLeadUpdated}
         onLeadBlacklisted={handleLeadBlacklisted}
         onQuotaUpdated={refreshCurrentUser}
+      />
+
+      {/* Bulk Email Modal */}
+      <BulkEmailModal
+        isOpen={bulkEmailOpen}
+        selectedLeads={leads.filter((lead) => selectedIds.includes(lead.id))}
+        onClose={() => setBulkEmailOpen(false)}
+        onCompleted={async () => {
+          setSelectedIds([]);
+          await refreshAll();
+        }}
       />
     </div>
   );

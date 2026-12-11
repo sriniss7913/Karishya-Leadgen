@@ -3,8 +3,11 @@ import { prisma } from "@/lib/prisma";
 import {
   calculateLeadScore,
   hasUrgencySignal,
+  isKnownLargeEnterprise,
   isLikelyConsultancy,
+  isValidDirectLinkedInProfileUrl,
   normalizeCompanyName,
+  parseEmployeeCountAndLabel,
 } from "@/lib/normalize";
 import {
   CANONICAL_INDUSTRY_DOMAINS,
@@ -33,6 +36,7 @@ interface RawCompanyQualification {
   industryDomain: string;
   industry?: string | null;
   companySize?: string | null;
+  employeeCount?: number | null;
   website?: string | null;
   domain?: string | null;
   urgencySummary?: string;
@@ -62,7 +66,17 @@ const QUALIFICATION_SCHEMA: Schema = {
             description: `Must be exact match from: ${CANONICAL_INDUSTRY_DOMAINS.join(", ")}`,
           },
           industry: { type: Type.STRING, nullable: true },
-          companySize: { type: Type.STRING, nullable: true },
+          companySize: {
+            type: Type.STRING,
+            nullable: true,
+            description:
+              'Employee headcount range: "1-50", "51-200", "201-500", "501-1000", "1001-3000", or "3000+" if large enterprise/MNC.',
+          },
+          employeeCount: {
+            type: Type.INTEGER,
+            nullable: true,
+            description: "Estimated total employee headcount as an integer if known.",
+          },
           website: { type: Type.STRING, nullable: true },
           domain: { type: Type.STRING, nullable: true },
           urgencySummary: { type: Type.STRING },
@@ -167,6 +181,8 @@ export async function qualifyAndPersistJobs(params: {
       jobs: ApifyJobItem[];
       website: string | null;
       linkedinUrl: string | null;
+      rawCompanySize: string | null;
+      rawEmployeeCount: number | null;
     }
   >();
 
@@ -181,12 +197,20 @@ export async function qualifyAndPersistJobs(params: {
         jobs: [job],
         website: job.companyWebsite ?? null,
         linkedinUrl: job.companyLinkedinUrl ?? null,
+        rawCompanySize: job.rawCompanySize ?? null,
+        rawEmployeeCount: job.rawEmployeeCount ?? null,
       });
     } else {
       entry.jobs.push(job);
       if (!entry.website && job.companyWebsite) entry.website = job.companyWebsite;
       if (!entry.linkedinUrl && job.companyLinkedinUrl) {
         entry.linkedinUrl = job.companyLinkedinUrl;
+      }
+      if (!entry.rawCompanySize && job.rawCompanySize) {
+        entry.rawCompanySize = job.rawCompanySize;
+      }
+      if (!entry.rawEmployeeCount && job.rawEmployeeCount) {
+        entry.rawEmployeeCount = job.rawEmployeeCount;
       }
     }
   }
@@ -212,6 +236,8 @@ export async function qualifyAndPersistJobs(params: {
       jobs: ApifyJobItem[];
       website: string | null;
       linkedinUrl: string | null;
+      rawCompanySize: string | null;
+      rawEmployeeCount: number | null;
     }
   >();
 
@@ -316,7 +342,7 @@ Rules:
 2. Assign the best matching canonical industryDomain from the list above (fallback hint from search: "${
             params.industryDomain || "Other"
           }").
-3. Infer industry, approximate companySize, website, clean domain, and urgencySummary if evident.
+3. Infer industry, approximate employeeCount (integer) and companySize ("1-50", "51-200", "201-500", "501-1000", "1001-3000", or "3000+" for large MNCs/enterprises), website, clean domain, and urgencySummary if evident.
 
 Companies JSON:
 ${JSON.stringify(summaryPayload, null, 2)}`;
@@ -441,6 +467,36 @@ ${JSON.stringify(summaryPayload, null, 2)}`;
       continue;
     }
 
+    const enterpriseCheck = isKnownLargeEnterprise(
+      group.displayCompanyName,
+      aiInfo?.employeeCount ??
+        aiInfo?.companySize ??
+        group.rawEmployeeCount ??
+        group.rawCompanySize ??
+        existing?.companySize
+    );
+    if (enterpriseCheck.rejected) {
+      await appendRunLog(params.searchRunId, {
+        level: "INFO",
+        source: "FILTER",
+        message: `[FILTER] Dropped ${group.displayCompanyName} (Enterprise > 3,000 employees)`,
+        meta: {
+          company: group.displayCompanyName,
+          employeeCount: enterpriseCheck.employeeCount,
+          reason: enterpriseCheck.reason,
+        },
+      });
+      continue;
+    }
+
+    const parsedSize = parseEmployeeCountAndLabel(
+      aiInfo?.employeeCount ??
+        aiInfo?.companySize ??
+        group.rawEmployeeCount ??
+        group.rawCompanySize ??
+        existing?.companySize
+    );
+
     directCompaniesCount += 1;
 
     const website = aiInfo?.website || group.website || existing?.website || null;
@@ -492,7 +548,13 @@ ${JSON.stringify(summaryPayload, null, 2)}`;
           linkedinUrl: group.linkedinUrl,
           industry: aiInfo?.industry ?? null,
           industryDomain: resolvedDomain,
-          companySize: aiInfo?.companySize ?? null,
+          companySize:
+            aiInfo?.companySize ??
+            parsedSize.companySizeLabel ??
+            group.rawCompanySize ??
+            null,
+          employeeCount: parsedSize.employeeCount,
+          companySizeLabel: parsedSize.companySizeLabel,
           isConsultancy: detectedConsultancy,
           leadScore,
           outreachPitch: "",
@@ -520,6 +582,14 @@ ${JSON.stringify(summaryPayload, null, 2)}`;
           website: website ?? existing.website,
           domain: domain ?? existing.domain,
           linkedinUrl: group.linkedinUrl ?? existing.linkedinUrl,
+          companySize:
+            existing.companySize ??
+            aiInfo?.companySize ??
+            parsedSize.companySizeLabel ??
+            null,
+          employeeCount: existing.employeeCount ?? parsedSize.employeeCount,
+          companySizeLabel:
+            existing.companySizeLabel ?? parsedSize.companySizeLabel,
           leadScore,
           ...(params.triggeredByUserId
             ? { updatedByUserId: params.triggeredByUserId }
@@ -555,10 +625,13 @@ ${JSON.stringify(summaryPayload, null, 2)}`;
         },
       });
 
-      // Step 1 direct capture: save any recruiter name, LinkedIn, email, or phone already present in job payload
+      // Step 1 direct capture: save any recruiter name, verified LinkedIn, email, or phone already present in job payload
+      const validPosterUrl = isValidDirectLinkedInProfileUrl(
+        job.jobPosterProfileUrl
+      );
       if (
         job.jobPosterName ||
-        job.jobPosterProfileUrl ||
+        validPosterUrl ||
         job.posterEmail ||
         job.posterPhone
       ) {
@@ -569,8 +642,8 @@ ${JSON.stringify(summaryPayload, null, 2)}`;
             companyLeadId,
             OR: [
               ...(job.posterEmail ? [{ email: job.posterEmail }] : []),
-              ...(job.jobPosterProfileUrl
-                ? [{ linkedinProfileUrl: job.jobPosterProfileUrl }]
+              ...(validPosterUrl
+                ? [{ linkedinProfileUrl: validPosterUrl }]
                 : []),
               { fullName: { equals: posterFullName, mode: "insensitive" } },
             ],
@@ -582,13 +655,13 @@ ${JSON.stringify(summaryPayload, null, 2)}`;
             data: {
               companyLeadId,
               fullName: posterFullName,
-              designation: "Job Poster / Hiring Lead",
+              designation: "HR / Hiring Lead",
               email: job.posterEmail ?? null,
               emailStatus: job.posterEmail ? "scraped_verified" : null,
               phoneOrWhatsapp: job.posterPhone ?? null,
               phoneSource: job.posterPhone ? "JOB_LISTING_CAPTURE" : null,
               phoneRevealStatus: job.posterPhone ? "REVEALED" : "NOT_REQUESTED",
-              linkedinProfileUrl: job.jobPosterProfileUrl ?? null,
+              linkedinProfileUrl: validPosterUrl,
               confidenceNote: `Step 1: Captured from ${job.portalSource} job listing`,
             },
           });
@@ -610,7 +683,7 @@ ${JSON.stringify(summaryPayload, null, 2)}`;
                   ? "REVEALED"
                   : existingDm.phoneRevealStatus,
               linkedinProfileUrl:
-                existingDm.linkedinProfileUrl || job.jobPosterProfileUrl || null,
+                existingDm.linkedinProfileUrl || validPosterUrl,
             },
           });
         }
