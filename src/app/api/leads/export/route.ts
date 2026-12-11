@@ -43,6 +43,7 @@ export async function POST(req: NextRequest) {
       where: {
         isBlacklisted: false,
         isConsultancy: false,
+        deletedAt: null,
         ...(Array.isArray(body.leadIds) && body.leadIds.length > 0
           ? { id: { in: body.leadIds } }
           : {}),

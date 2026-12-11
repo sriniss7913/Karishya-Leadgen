@@ -28,7 +28,7 @@ export async function GET(req: NextRequest, context: RouteContext) {
       },
     });
 
-    if (!lead) {
+    if (!lead || lead.deletedAt) {
       return NextResponse.json({ error: "Lead not found." }, { status: 404 });
     }
     return NextResponse.json({ lead });
@@ -139,19 +139,22 @@ export async function DELETE(req: NextRequest, context: RouteContext) {
   try {
     const existing = await prisma.companyLead.findUnique({
       where: { id },
-      select: { id: true, companyName: true },
+      select: { id: true, companyName: true, deletedAt: true },
     });
 
-    if (!existing) {
+    if (!existing || existing.deletedAt) {
       return NextResponse.json({ error: "Lead not found." }, { status: 404 });
     }
 
-    await prisma.companyLead.delete({ where: { id } });
+    await prisma.companyLead.update({
+      where: { id },
+      data: { deletedAt: new Date(), updatedByUserId: auth.user.id },
+    });
 
     await recordActivityLog({
       userId: auth.user.id,
-      action: "LEAD_DELETED",
-      details: `${auth.user.email} removed lead ${existing.companyName}.`,
+      action: "LEAD_SOFT_DELETED",
+      details: `${auth.user.email} moved lead ${existing.companyName} to Trash.`,
       metadata: { deletedLeadId: id, companyName: existing.companyName },
     });
 

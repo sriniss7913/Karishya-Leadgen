@@ -1,12 +1,15 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
+  AlertTriangle,
   Briefcase,
   Building2,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Download,
   ExternalLink,
   Filter,
@@ -17,6 +20,7 @@ import {
   Mail,
   MessageCircle,
   Phone,
+  RotateCcw,
   Search,
   Settings2,
   Shield,
@@ -24,6 +28,7 @@ import {
   Table2,
   Trash2,
   UserCheck,
+  X,
   Zap,
 } from "lucide-react";
 import type { PublicUserDTO } from "@/types/auth";
@@ -100,10 +105,26 @@ export default function DashboardPage() {
   const [gmailOnly, setGmailOnly] = useState(false);
   const [searchFilter, setSearchFilter] = useState("");
   const [sortBy, setSortBy] = useState<"score" | "postedAt" | "scrapedAt">("postedAt");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(25);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [selectAllFiltered, setSelectAllFiltered] = useState(false);
+  const [trashMode, setTrashMode] = useState(false);
+  const [trashCount, setTrashCount] = useState(0);
   const [bulkDeleting, setBulkDeleting] = useState(false);
+  const [deleteModalOpen, setDeleteModalOpen] = useState(false);
+  const [deletePassword, setDeletePassword] = useState("");
+  const [deletePasswordError, setDeletePasswordError] = useState<string | null>(null);
+  const [undoState, setUndoState] = useState<{
+    deletedCount: number;
+    deletedIds: string[];
+  } | null>(null);
+  const [restoringUndo, setRestoringUndo] = useState(false);
+  const [restoredToast, setRestoredToast] = useState<string | null>(null);
+  const [purgingTrash, setPurgingTrash] = useState(false);
   const [bulkEmailOpen, setBulkEmailOpen] = useState(false);
   const [removingLeadId, setRemovingLeadId] = useState<string | null>(null);
+  const headerCheckboxRef = useRef<HTMLInputElement>(null);
 
   const redirectToLogin = useCallback(async () => {
     await fetch("/api/auth/logout", { method: "POST" }).catch(() => undefined);
@@ -173,6 +194,9 @@ export default function DashboardPage() {
       }
       if (searchFilter.trim()) params.set("search", searchFilter.trim());
       params.set("sortBy", sortBy);
+      if (trashMode) {
+        params.set("trash", "true");
+      }
 
       const res = await fetch(`/api/leads?${params.toString()}`);
       if (res.status === 401 || res.status === 403) {
@@ -187,6 +211,7 @@ export default function DashboardPage() {
         setSelectedIds((prev) => prev.filter((id) => validSet.has(id)));
         if (data.kpis) setKpis(data.kpis);
         if (data.domainCounts) setDomainCounts(data.domainCounts);
+        if (typeof data.trashCount === "number") setTrashCount(data.trashCount);
         setSelectedLead((prev) =>
           prev ? fetched.find((l) => l.id === prev.id) ?? prev : null
         );
@@ -206,6 +231,7 @@ export default function DashboardPage() {
     gmailOnly,
     searchFilter,
     sortBy,
+    trashMode,
     redirectToLogin,
   ]);
 
@@ -315,16 +341,110 @@ export default function DashboardPage() {
     void refreshAll();
   };
 
-  const toggleSelectAll = () => {
-    if (leads.length === 0) return;
-    if (selectedIds.length === leads.length) {
-      setSelectedIds([]);
+  const totalFilteredLeads = leads.length;
+  const totalPages = Math.max(1, Math.ceil(totalFilteredLeads / pageSize));
+
+  useEffect(() => {
+    if (page > totalPages) {
+      setPage(totalPages);
+    }
+  }, [page, totalPages]);
+
+  const paginatedLeads = useMemo(() => {
+    const start = (page - 1) * pageSize;
+    return leads.slice(start, start + pageSize);
+  }, [leads, page, pageSize]);
+
+  const currentPageIds = useMemo(
+    () => paginatedLeads.map((l) => l.id),
+    [paginatedLeads]
+  );
+
+  const selectedOnPageCount = useMemo(
+    () => currentPageIds.filter((id) => selectedIds.includes(id)).length,
+    [currentPageIds, selectedIds]
+  );
+
+  const allPageSelected =
+    currentPageIds.length > 0 && selectedOnPageCount === currentPageIds.length;
+  const somePageSelected = selectedOnPageCount > 0 && !allPageSelected;
+
+  useEffect(() => {
+    if (headerCheckboxRef.current) {
+      headerCheckboxRef.current.indeterminate = somePageSelected;
+    }
+  }, [somePageSelected]);
+
+  // Clear selection whenever page, pageSize, trashMode, or filter params change
+  useEffect(() => {
+    setSelectedIds([]);
+    setSelectAllFiltered(false);
+  }, [
+    page,
+    pageSize,
+    trashMode,
+    industryDomainFilter,
+    statusFilter,
+    portalFilter,
+    locationFilter,
+    minScoreFilter,
+    postedWithinFilter,
+    employeeSizeFilter,
+    under3000Only,
+    gmailOnly,
+    searchFilter,
+    sortBy,
+  ]);
+
+  // Reset to page 1 when filters or pageSize change
+  useEffect(() => {
+    setPage(1);
+  }, [
+    pageSize,
+    trashMode,
+    industryDomainFilter,
+    statusFilter,
+    portalFilter,
+    locationFilter,
+    minScoreFilter,
+    postedWithinFilter,
+    employeeSizeFilter,
+    under3000Only,
+    gmailOnly,
+    searchFilter,
+    sortBy,
+  ]);
+
+  // Auto-dismiss Undo banner after 20 seconds
+  useEffect(() => {
+    if (!undoState) return;
+    const timer = setTimeout(() => {
+      setUndoState(null);
+    }, 20_000);
+    return () => clearTimeout(timer);
+  }, [undoState]);
+
+  useEffect(() => {
+    if (!restoredToast) return;
+    const timer = setTimeout(() => {
+      setRestoredToast(null);
+    }, 5_000);
+    return () => clearTimeout(timer);
+  }, [restoredToast]);
+
+  const toggleSelectPage = () => {
+    if (currentPageIds.length === 0) return;
+    setSelectAllFiltered(false);
+    if (allPageSelected) {
+      const pageSet = new Set(currentPageIds);
+      setSelectedIds((prev) => prev.filter((id) => !pageSet.has(id)));
     } else {
-      setSelectedIds(leads.map((l) => l.id));
+      setSelectedIds((prev) => Array.from(new Set([...prev, ...currentPageIds])));
     }
   };
 
   const toggleSelectRow = (id: string) => {
+    setSelectAllFiltered(false);
     setSelectedIds((prev) =>
       prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
     );
@@ -333,7 +453,7 @@ export default function DashboardPage() {
   const handleRemoveSingleLead = async (lead: CompanyLeadDTO) => {
     if (
       !window.confirm(
-        `Remove "${lead.companyName}" from the active lead pool?`
+        `Move "${lead.companyName}" to Trash?`
       )
     ) {
       return;
@@ -354,6 +474,7 @@ export default function DashboardPage() {
       if (selectedLead?.id === lead.id) {
         setSelectedLead(null);
       }
+      setUndoState({ deletedCount: 1, deletedIds: [lead.id] });
       void refreshAll();
     } catch {
       setDbError("Network error while removing lead.");
@@ -362,39 +483,150 @@ export default function DashboardPage() {
     }
   };
 
-  const handleBulkDelete = async () => {
-    if (selectedIds.length === 0) return;
-    if (
-      !window.confirm(
-        `Permanently delete ${selectedIds.length} selected lead(s) from PostgreSQL?`
-      )
-    ) {
+  const handleOpenBulkDelete = () => {
+    if (selectedIds.length === 0 && !selectAllFiltered) return;
+    setDeletePassword("");
+    setDeletePasswordError(null);
+    setDeleteModalOpen(true);
+  };
+
+  const handleConfirmBulkDelete = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (!deletePassword) {
+      setDeletePasswordError("Please enter your password to confirm deletion.");
       return;
     }
 
     setBulkDeleting(true);
+    setDeletePasswordError(null);
     try {
       const res = await fetch("/api/leads/bulk-delete", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ leadIds: selectedIds }),
+        body: JSON.stringify({
+          leadIds: selectAllFiltered ? undefined : selectedIds,
+          selectAllFiltered,
+          filters: selectAllFiltered
+            ? {
+                industryDomain: industryDomainFilter,
+                status: statusFilter,
+                portal: portalFilter,
+                location: locationFilter.trim(),
+                minScore: minScoreFilter,
+                postedWithin: postedWithinFilter,
+                employeeSize:
+                  employeeSizeFilter !== "ALL" &&
+                  employeeSizeFilter !== "ALL_SME"
+                    ? employeeSizeFilter
+                    : undefined,
+                under3000: under3000Only,
+                gmailOnly,
+                search: searchFilter.trim(),
+              }
+            : undefined,
+          password: deletePassword,
+        }),
       });
       const data = await res.json();
-      if (!res.ok) {
-        setDbError(data.error || "Bulk delete failed.");
+      if (res.status === 403) {
+        setDeletePasswordError(
+          data.error || "Incorrect password. Bulk deletion cancelled."
+        );
         return;
       }
-      const deletedSet = new Set(selectedIds);
+      if (!res.ok) {
+        setDeletePasswordError(data.error || "Bulk delete failed.");
+        return;
+      }
+
+      const deletedIds = Array.isArray(data.deletedIds)
+        ? (data.deletedIds as string[])
+        : selectedIds;
+      const deletedCount = Number(data.deletedCount ?? deletedIds.length);
+      const deletedSet = new Set(deletedIds);
+
       setLeads((prev) => prev.filter((l) => !deletedSet.has(l.id)));
       if (selectedLead && deletedSet.has(selectedLead.id)) {
         setSelectedLead(null);
       }
       setSelectedIds([]);
+      setSelectAllFiltered(false);
+      setDeleteModalOpen(false);
+      setDeletePassword("");
+      setDeletePasswordError(null);
+      if (deletedCount > 0) {
+        setUndoState({ deletedCount, deletedIds });
+      }
       void refreshAll();
     } catch {
-      setDbError("Network error while deleting selected leads.");
+      setDeletePasswordError("Network error while deleting selected leads.");
     } finally {
       setBulkDeleting(false);
+    }
+  };
+
+  const handleRestoreLeads = async (
+    idsToRestore: string[],
+    fromUndo = false
+  ) => {
+    if (idsToRestore.length === 0) return;
+    if (fromUndo) setRestoringUndo(true);
+    try {
+      const res = await fetch("/api/leads/bulk-restore", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ leadIds: idsToRestore }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setDbError(data.error || "Failed to restore leads from Trash.");
+        return;
+      }
+      const restoredCount = Number(data.restoredCount ?? idsToRestore.length);
+      setUndoState(null);
+      setSelectedIds([]);
+      setSelectAllFiltered(false);
+      setRestoredToast(`Restored ${restoredCount} lead(s) from Trash.`);
+      await refreshAll();
+    } catch {
+      setDbError("Network error while restoring leads.");
+    } finally {
+      if (fromUndo) setRestoringUndo(false);
+    }
+  };
+
+  const handlePurgeTrash = async (idsToPurge?: string[]) => {
+    const label =
+      idsToPurge && idsToPurge.length > 0
+        ? `Permanently delete ${idsToPurge.length} selected lead(s) from PostgreSQL? This cannot be undone.`
+        : "Permanently purge all soft-deleted leads older than 30 days? This cannot be undone.";
+    if (!window.confirm(label)) return;
+
+    setPurgingTrash(true);
+    try {
+      const res = await fetch("/api/leads/trash/purge", {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(
+          idsToPurge && idsToPurge.length > 0
+            ? { leadIds: idsToPurge }
+            : { olderThanDays: 30 }
+        ),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setDbError(data.error || "Failed to purge Trash.");
+        return;
+      }
+      setSelectedIds([]);
+      setRestoredToast(
+        `Permanently purged ${data.purgedCount ?? 0} lead(s) from Trash.`
+      );
+      await refreshAll();
+    } catch {
+      setDbError("Network error while purging Trash.");
+    } finally {
+      setPurgingTrash(false);
     }
   };
 
@@ -633,10 +865,13 @@ export default function DashboardPage() {
                     <div className="inline-flex items-center rounded-lg border border-slate-200 bg-white p-0.5">
                       <button
                         type="button"
-                        onClick={() => setViewMode("table")}
+                        onClick={() => {
+                          setTrashMode(false);
+                          setViewMode("table");
+                        }}
                         className={cn(
                           "inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-semibold transition",
-                          viewMode === "table"
+                          !trashMode && viewMode === "table"
                             ? "bg-indigo-600 text-white shadow-sm"
                             : "text-slate-600 hover:text-slate-900"
                         )}
@@ -646,10 +881,13 @@ export default function DashboardPage() {
                       </button>
                       <button
                         type="button"
-                        onClick={() => setViewMode("domains")}
+                        onClick={() => {
+                          setTrashMode(false);
+                          setViewMode("domains");
+                        }}
                         className={cn(
                           "inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-semibold transition",
-                          viewMode === "domains"
+                          !trashMode && viewMode === "domains"
                             ? "bg-indigo-600 text-white shadow-sm"
                             : "text-slate-600 hover:text-slate-900"
                         )}
@@ -657,6 +895,24 @@ export default function DashboardPage() {
                         <LayoutGrid className="h-3.5 w-3.5" />
                         By Industry Domain
                       </button>
+                      {currentUser.role === "admin" && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setTrashMode(true);
+                            setViewMode("table");
+                          }}
+                          className={cn(
+                            "inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-semibold transition",
+                            trashMode
+                              ? "bg-rose-600 text-white shadow-sm"
+                              : "text-slate-600 hover:text-rose-700"
+                          )}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          Recently Deleted ({trashCount})
+                        </button>
+                      )}
                     </div>
 
                     <button
@@ -831,26 +1087,19 @@ export default function DashboardPage() {
                       <option value="score">Sort: Lead Score</option>
                     </select>
 
-                    {viewMode === "table" && leads.length > 0 && (
+                    {trashMode && currentUser.role === "admin" && (
                       <button
                         type="button"
-                        onClick={toggleSelectAll}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700"
+                        disabled={purgingTrash}
+                        onClick={() => void handlePurgeTrash()}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-rose-300 bg-rose-50 px-2.5 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50"
                       >
-                        <input
-                          type="checkbox"
-                          readOnly
-                          checked={
-                            leads.length > 0 &&
-                            selectedIds.length === leads.length
-                          }
-                          className="pointer-events-none h-3.5 w-3.5 rounded border-slate-300 text-indigo-600"
-                        />
-                        <span>
-                          {selectedIds.length === leads.length
-                            ? "Deselect Filtered"
-                            : `Select All Filtered (${leads.length})`}
-                        </span>
+                        {purgingTrash ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Trash2 className="h-3.5 w-3.5" />
+                        )}
+                        Purge &gt; 30 Days
                       </button>
                     )}
                   </div>
@@ -858,20 +1107,25 @@ export default function DashboardPage() {
               </div>
 
               {/* Sticky Bulk Action Bar */}
-              {viewMode === "table" && selectedIds.length > 0 && (
+              {viewMode === "table" && (selectedIds.length > 0 || selectAllFiltered) && (
                 <div className="sticky top-14 z-20 flex flex-wrap items-center justify-between gap-3 border-b border-indigo-200 bg-indigo-50 px-5 py-2.5 text-xs">
                   <div className="flex items-center gap-2 font-semibold text-indigo-900">
                     <span className="rounded-full bg-indigo-600 px-2 py-0.5 font-mono text-[11px] text-white">
-                      {selectedIds.length}
+                      {selectAllFiltered ? totalFilteredLeads : selectedIds.length}
                     </span>
                     <span>
-                      {selectedIds.length === 1
+                      {selectAllFiltered
+                        ? `All ${totalFilteredLeads} matching leads selected`
+                        : selectedIds.length === 1
                         ? "1 lead selected"
                         : `${selectedIds.length} leads selected`}
                     </span>
                     <button
                       type="button"
-                      onClick={() => setSelectedIds([])}
+                      onClick={() => {
+                        setSelectedIds([]);
+                        setSelectAllFiltered(false);
+                      }}
                       className="ml-2 text-[11px] font-medium text-indigo-700 hover:underline"
                     >
                       Clear selection
@@ -879,45 +1133,148 @@ export default function DashboardPage() {
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setBulkEmailOpen(true)}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-indigo-700"
-                    >
-                      <Mail className="h-3.5 w-3.5" />
-                      Send Bulk Email ({selectedIds.length} selected)
-                    </button>
+                    {trashMode ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleRestoreLeads(
+                              selectAllFiltered
+                                ? leads.map((l) => l.id)
+                                : selectedIds
+                            )
+                          }
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-emerald-700"
+                        >
+                          <RotateCcw className="h-3.5 w-3.5" />
+                          Restore Selected
+                        </button>
+                        <button
+                          type="button"
+                          disabled={purgingTrash}
+                          onClick={() =>
+                            void handlePurgeTrash(
+                              selectAllFiltered
+                                ? leads.map((l) => l.id)
+                                : selectedIds
+                            )
+                          }
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-rose-700 disabled:opacity-60"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          Purge Permanently
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => setBulkEmailOpen(true)}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-indigo-700"
+                        >
+                          <Mail className="h-3.5 w-3.5" />
+                          Send Bulk Email (
+                          {selectAllFiltered
+                            ? totalFilteredLeads
+                            : selectedIds.length}{" "}
+                          selected)
+                        </button>
 
-                    <button
-                      type="button"
-                      disabled={exportingCsv}
-                      onClick={() => void handleExportCsv(selectedIds)}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-300 bg-white px-3 py-1.5 text-xs font-semibold text-indigo-700 shadow-sm hover:bg-indigo-100/50 disabled:opacity-60"
-                    >
-                      {exportingCsv ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <Download className="h-3.5 w-3.5" />
-                      )}
-                      Export Selected (CSV)
-                    </button>
+                        <button
+                          type="button"
+                          disabled={exportingCsv}
+                          onClick={() =>
+                            void handleExportCsv(
+                              selectAllFiltered
+                                ? leads.map((l) => l.id)
+                                : selectedIds
+                            )
+                          }
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-300 bg-white px-3 py-1.5 text-xs font-semibold text-indigo-700 shadow-sm hover:bg-indigo-100/50 disabled:opacity-60"
+                        >
+                          {exportingCsv ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Download className="h-3.5 w-3.5" />
+                          )}
+                          Export Selected (CSV)
+                        </button>
 
-                    <button
-                      type="button"
-                      disabled={bulkDeleting}
-                      onClick={() => void handleBulkDelete()}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-rose-700 disabled:opacity-60"
-                    >
-                      {bulkDeleting ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <Trash2 className="h-3.5 w-3.5" />
-                      )}
-                      {bulkDeleting ? "Deleting..." : "Delete Selected"}
-                    </button>
+                        <button
+                          type="button"
+                          disabled={bulkDeleting}
+                          onClick={handleOpenBulkDelete}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-rose-700 disabled:opacity-60"
+                        >
+                          {bulkDeleting ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Trash2 className="h-3.5 w-3.5" />
+                          )}
+                          {bulkDeleting ? "Deleting..." : "Delete Selected"}
+                        </button>
+                      </>
+                    )}
                   </div>
                 </div>
               )}
+
+              {/* Gmail-style Page-Scoped Selection Banner */}
+              {viewMode === "table" &&
+                allPageSelected &&
+                totalFilteredLeads > currentPageIds.length && (
+                  <div className="flex flex-wrap items-center justify-center gap-2 border-b border-amber-200 bg-amber-50/90 px-4 py-2 text-xs text-amber-900">
+                    {selectAllFiltered ? (
+                      <>
+                        <span>
+                          All{" "}
+                          <strong className="font-semibold">
+                            {totalFilteredLeads}
+                          </strong>{" "}
+                          matching leads are selected.
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedIds([]);
+                            setSelectAllFiltered(false);
+                          }}
+                          className="font-semibold text-indigo-700 hover:underline"
+                        >
+                          Clear selection
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <span>
+                          All{" "}
+                          <strong className="font-semibold">
+                            {currentPageIds.length}
+                          </strong>{" "}
+                          leads on this page are selected.
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setSelectAllFiltered(true)}
+                          className="font-semibold text-indigo-700 hover:underline"
+                        >
+                          Select all {totalFilteredLeads} matching leads
+                        </button>
+                        <span className="text-amber-400">•</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedIds([]);
+                            setSelectAllFiltered(false);
+                          }}
+                          className="font-medium text-slate-600 hover:underline"
+                        >
+                          Clear selection
+                        </button>
+                      </>
+                    )}
+                  </div>
+                )}
 
               {viewMode === "domains" ? (
                 <div className="p-5">
@@ -986,13 +1343,11 @@ export default function DashboardPage() {
                       <tr className="border-b border-slate-200 bg-slate-100/80 text-[11px] font-semibold uppercase tracking-wider text-slate-600">
                         <th className="w-[3.5%] border-r border-slate-200 px-3 py-2.5 text-center">
                           <input
+                            ref={headerCheckboxRef}
                             type="checkbox"
-                            aria-label="Select all visible leads"
-                            checked={
-                              leads.length > 0 &&
-                              selectedIds.length === leads.length
-                            }
-                            onChange={toggleSelectAll}
+                            aria-label="Select all leads on this page"
+                            checked={allPageSelected}
+                            onChange={toggleSelectPage}
                             className="h-3.5 w-3.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
                           />
                         </th>
@@ -1053,18 +1408,19 @@ export default function DashboardPage() {
                             Loading B2B hiring leads...
                           </td>
                         </tr>
-                      ) : leads.length === 0 ? (
+                      ) : paginatedLeads.length === 0 ? (
                         <tr>
                           <td
                             colSpan={9}
                             className="px-5 py-12 text-center text-xs text-slate-500"
                           >
-                            No hiring companies match your current filters. Try
-                            clearing filters or running a new live discovery scan.
+                            {trashMode
+                              ? "Trash is empty. Soft-deleted leads appear here for 30 days."
+                              : "No hiring companies match your current filters. Try clearing filters or running a new live discovery scan."}
                           </td>
                         </tr>
                       ) : (
-                        leads.map((lead) => {
+                        paginatedLeads.map((lead) => {
                           const uniquePortals = Array.from(
                             new Set(lead.jobSignals.map((j) => j.portalSource))
                           );
@@ -1261,41 +1617,71 @@ export default function DashboardPage() {
                                 onClick={(e) => e.stopPropagation()}
                               >
                                 <div className="inline-flex items-center justify-end gap-1.5">
-                                  {whatsappDigits ? (
-                                    <a
-                                      href={waHref}
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                      title={`WhatsApp +${whatsappDigits}`}
-                                      className="inline-flex items-center justify-center rounded-md bg-emerald-600 p-1.5 text-white shadow-sm transition hover:bg-emerald-700"
-                                    >
-                                      <MessageCircle className="h-3.5 w-3.5" />
-                                    </a>
+                                  {trashMode ? (
+                                    <>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          void handleRestoreLeads([lead.id])
+                                        }
+                                        title={`Restore ${lead.companyName}`}
+                                        aria-label={`Restore ${lead.companyName}`}
+                                        className="inline-flex items-center justify-center rounded-md border border-emerald-200 bg-emerald-50 p-1.5 text-emerald-700 transition hover:bg-emerald-100"
+                                      >
+                                        <RotateCcw className="h-3.5 w-3.5" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={purgingTrash}
+                                        onClick={() =>
+                                          void handlePurgeTrash([lead.id])
+                                        }
+                                        title={`Purge ${lead.companyName} permanently`}
+                                        aria-label={`Purge ${lead.companyName}`}
+                                        className="inline-flex items-center justify-center rounded-md border border-rose-200 bg-rose-50 p-1.5 text-rose-700 transition hover:bg-rose-100 disabled:opacity-50"
+                                      >
+                                        <Trash2 className="h-3.5 w-3.5" />
+                                      </button>
+                                    </>
                                   ) : (
-                                    <button
-                                      type="button"
-                                      disabled
-                                      title="No WhatsApp/phone number available yet"
-                                      className="inline-flex items-center justify-center rounded-md border border-slate-200 bg-slate-100 p-1.5 text-slate-400 cursor-not-allowed"
-                                    >
-                                      <MessageCircle className="h-3.5 w-3.5" />
-                                    </button>
-                                  )}
+                                    <>
+                                      {whatsappDigits ? (
+                                        <a
+                                          href={waHref}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          title={`WhatsApp +${whatsappDigits}`}
+                                          className="inline-flex items-center justify-center rounded-md bg-emerald-600 p-1.5 text-white shadow-sm transition hover:bg-emerald-700"
+                                        >
+                                          <MessageCircle className="h-3.5 w-3.5" />
+                                        </a>
+                                      ) : (
+                                        <button
+                                          type="button"
+                                          disabled
+                                          title="No WhatsApp/phone number available yet"
+                                          className="inline-flex items-center justify-center rounded-md border border-slate-200 bg-slate-100 p-1.5 text-slate-400 cursor-not-allowed"
+                                        >
+                                          <MessageCircle className="h-3.5 w-3.5" />
+                                        </button>
+                                      )}
 
-                                  <button
-                                    type="button"
-                                    disabled={removingLeadId === lead.id}
-                                    onClick={() => void handleRemoveSingleLead(lead)}
-                                    title={`Remove ${lead.companyName}`}
-                                    aria-label={`Remove ${lead.companyName}`}
-                                    className="inline-flex items-center justify-center rounded-md border border-slate-200 bg-white p-1.5 text-slate-500 transition hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-50"
-                                  >
-                                    {removingLeadId === lead.id ? (
-                                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                                    ) : (
-                                      <Trash2 className="h-3.5 w-3.5" />
-                                    )}
-                                  </button>
+                                      <button
+                                        type="button"
+                                        disabled={removingLeadId === lead.id}
+                                        onClick={() => void handleRemoveSingleLead(lead)}
+                                        title={`Remove ${lead.companyName}`}
+                                        aria-label={`Remove ${lead.companyName}`}
+                                        className="inline-flex items-center justify-center rounded-md border border-slate-200 bg-white p-1.5 text-slate-500 transition hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-50"
+                                      >
+                                        {removingLeadId === lead.id ? (
+                                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                        ) : (
+                                          <Trash2 className="h-3.5 w-3.5" />
+                                        )}
+                                      </button>
+                                    </>
+                                  )}
                                 </div>
                               </td>
                             </tr>
@@ -1304,6 +1690,67 @@ export default function DashboardPage() {
                       )}
                     </tbody>
                   </table>
+
+                  {/* Pagination Footer */}
+                  {totalFilteredLeads > 0 && (
+                    <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-slate-50/70 px-4 py-2.5 text-xs text-slate-600">
+                      <div className="flex items-center gap-3">
+                        <span>
+                          Showing{" "}
+                          <strong className="font-mono text-slate-800">
+                            {(page - 1) * pageSize + 1}
+                          </strong>
+                          –
+                          <strong className="font-mono text-slate-800">
+                            {Math.min(page * pageSize, totalFilteredLeads)}
+                          </strong>{" "}
+                          of{" "}
+                          <strong className="font-mono text-slate-800">
+                            {totalFilteredLeads}
+                          </strong>{" "}
+                          {trashMode ? "deleted leads" : "leads"}
+                        </span>
+                        <label className="inline-flex items-center gap-1.5">
+                          <span>Rows:</span>
+                          <select
+                            value={pageSize}
+                            onChange={(e) => setPageSize(Number(e.target.value))}
+                            className="rounded border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-700"
+                          >
+                            <option value={25}>25</option>
+                            <option value={50}>50</option>
+                            <option value={100}>100</option>
+                          </select>
+                        </label>
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={page <= 1}
+                          onClick={() => setPage((p) => Math.max(1, p - 1))}
+                          className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-40"
+                        >
+                          <ChevronLeft className="h-3.5 w-3.5" />
+                          Prev
+                        </button>
+                        <span className="font-mono text-[11px] font-semibold text-slate-700">
+                          Page {page} / {totalPages}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={page >= totalPages}
+                          onClick={() =>
+                            setPage((p) => Math.min(totalPages, p + 1))
+                          }
+                          className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-40"
+                        >
+                          Next
+                          <ChevronRight className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
             </section>
@@ -1333,13 +1780,147 @@ export default function DashboardPage() {
       {/* Bulk Email Modal */}
       <BulkEmailModal
         isOpen={bulkEmailOpen}
-        selectedLeads={leads.filter((lead) => selectedIds.includes(lead.id))}
+        selectedLeads={
+          selectAllFiltered
+            ? leads
+            : leads.filter((lead) => selectedIds.includes(lead.id))
+        }
         onClose={() => setBulkEmailOpen(false)}
         onCompleted={async () => {
           setSelectedIds([]);
+          setSelectAllFiltered(false);
           await refreshAll();
         }}
       />
+
+      {/* Confirm Bulk Deletion Modal */}
+      {deleteModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs">
+          <form
+            onSubmit={(e) => void handleConfirmBulkDelete(e)}
+            className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-5 shadow-xl"
+          >
+            <div className="flex items-start gap-3">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-rose-100 text-rose-600">
+                <AlertTriangle className="h-5 w-5" />
+              </div>
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">
+                  Confirm Bulk Deletion
+                </h3>
+                <p className="mt-1 text-xs text-slate-600">
+                  You are about to move{" "}
+                  <strong className="font-semibold text-slate-900">
+                    {selectAllFiltered ? totalFilteredLeads : selectedIds.length}
+                  </strong>{" "}
+                  selected lead(s) to Trash. Enter your account password to
+                  confirm.
+                </p>
+              </div>
+            </div>
+
+            <div className="mt-4">
+              <label
+                htmlFor="bulk-delete-password"
+                className="block text-[11px] font-semibold uppercase tracking-wider text-slate-600"
+              >
+                Account Password
+              </label>
+              <input
+                id="bulk-delete-password"
+                type="password"
+                autoFocus
+                value={deletePassword}
+                onChange={(e) => {
+                  setDeletePassword(e.target.value);
+                  if (deletePasswordError) setDeletePasswordError(null);
+                }}
+                placeholder="Enter your password..."
+                className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:border-rose-500 focus:outline-none focus:ring-2 focus:ring-rose-500/20"
+              />
+              {deletePasswordError && (
+                <p className="mt-1.5 text-xs font-medium text-rose-600">
+                  {deletePasswordError}
+                </p>
+              )}
+            </div>
+
+            <div className="mt-5 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={bulkDeleting}
+                onClick={() => {
+                  setDeleteModalOpen(false);
+                  setDeletePassword("");
+                  setDeletePasswordError(null);
+                }}
+                className="rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={bulkDeleting}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-60"
+              >
+                {bulkDeleting ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Trash2 className="h-3.5 w-3.5" />
+                )}
+                {bulkDeleting ? "Deleting..." : "Confirm Delete"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* 20-Second Undo Soft-Delete Toast */}
+      {undoState && (
+        <div className="fixed bottom-5 right-5 z-50 flex items-center gap-3 rounded-xl border border-slate-700 bg-slate-900 px-4 py-3 text-xs text-white shadow-2xl">
+          <span className="font-medium">
+            Moved{" "}
+            <strong className="font-mono">{undoState.deletedCount}</strong>{" "}
+            lead(s) to Trash.
+          </span>
+          <button
+            type="button"
+            disabled={restoringUndo}
+            onClick={() => void handleRestoreLeads(undoState.deletedIds, true)}
+            className="inline-flex items-center gap-1 rounded-md bg-amber-400 px-2.5 py-1 text-[11px] font-bold text-slate-950 transition hover:bg-amber-300 disabled:opacity-60"
+          >
+            {restoringUndo ? (
+              <Loader2 className="h-3 w-3 animate-spin" />
+            ) : (
+              <RotateCcw className="h-3 w-3" />
+            )}
+            Undo
+          </button>
+          <button
+            type="button"
+            onClick={() => setUndoState(null)}
+            aria-label="Dismiss"
+            className="text-slate-400 hover:text-white"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Restore Confirmation Toast */}
+      {restoredToast && (
+        <div className="fixed bottom-5 left-5 z-50 flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-semibold text-emerald-800 shadow-lg">
+          <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+          <span>{restoredToast}</span>
+          <button
+            type="button"
+            onClick={() => setRestoredToast(null)}
+            className="ml-1 text-emerald-600 hover:text-emerald-900"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
     </div>
   );
 }

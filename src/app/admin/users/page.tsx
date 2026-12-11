@@ -29,6 +29,7 @@ import {
 import type { PublicUserDTO } from "@/types/auth";
 import { AdminAiEnginePanel } from "@/components/AdminAiEnginePanel";
 import { AdminEmailSenderPanel } from "@/components/AdminEmailSenderPanel";
+import { AdminBackupRestorePanel } from "@/components/AdminBackupRestorePanel";
 import { AdminPipelineConfigPanel } from "@/components/AdminPipelineConfigPanel";
 import { AdminApiStatsPanel } from "@/components/AdminApiStatsPanel";
 import { AdminLogsPanel } from "@/components/AdminLogsPanel";
@@ -672,6 +673,7 @@ export default function AdminUsersPage() {
           <div className="space-y-6">
             <AdminPipelineConfigPanel />
             <AdminEmailSenderPanel />
+            <AdminBackupRestorePanel />
             <AdminAiEnginePanel />
           </div>
         ) : adminTab === "api-stats" ? (

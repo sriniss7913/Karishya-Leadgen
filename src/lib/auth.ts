@@ -216,3 +216,28 @@ export async function guardApprovedUser(
     };
   }
 }
+
+export async function guardAdmin(
+  req: NextRequest
+): Promise<
+  | { user: User; errorResponse: null }
+  | { user: null; errorResponse: NextResponse }
+> {
+  try {
+    const user = await requireAdmin(req);
+    return { user, errorResponse: null };
+  } catch (err) {
+    const authRes = authErrorResponse(err);
+    if (authRes) {
+      return { user: null, errorResponse: authRes };
+    }
+    console.error("[Auth] guardAdmin failed:", err);
+    return {
+      user: null,
+      errorResponse: NextResponse.json(
+        { error: "Admin authentication check failed." },
+        { status: 500 }
+      ),
+    };
+  }
+}

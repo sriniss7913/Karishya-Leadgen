@@ -117,7 +117,7 @@ export async function POST(req: NextRequest) {
   }
 
   const leads = await prisma.companyLead.findMany({
-    where: { id: { in: leadIds } },
+    where: { id: { in: leadIds }, deletedAt: null },
     include: {
       decisionMakers: { orderBy: { createdAt: "asc" } },
       jobSignals: { orderBy: [{ postedAt: "desc" }, { discoveredAt: "desc" }] },

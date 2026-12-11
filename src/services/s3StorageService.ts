@@ -1,5 +1,8 @@
 import {
+  DeleteObjectsCommand,
   GetObjectCommand,
+  HeadObjectCommand,
+  ListObjectsV2Command,
   PutObjectCommand,
   S3Client,
 } from "@aws-sdk/client-s3";
@@ -79,6 +82,7 @@ export async function uploadBufferToS3(params: {
   key: string;
   body: Buffer | Uint8Array | string;
   contentType: string;
+  metadata?: Record<string, string>;
 }): Promise<{
   key: string;
   url: string | null;
@@ -105,6 +109,7 @@ export async function uploadBufferToS3(params: {
       Key: params.key,
       Body: buffer,
       ContentType: params.contentType,
+      ...(params.metadata ? { Metadata: params.metadata } : {}),
     })
   );
 
@@ -117,4 +122,89 @@ export async function uploadBufferToS3(params: {
     url: publicUrl,
     skipped: false,
   };
+}
+
+export async function listS3Objects(prefix: string): Promise<
+  Array<{
+    key: string;
+    size: number;
+    lastModified: Date | null;
+  }>
+> {
+  const client = getS3Client();
+  if (!client) return [];
+
+  const cfg = getS3Config();
+  const results: Array<{ key: string; size: number; lastModified: Date | null }> = [];
+  let continuationToken: string | undefined;
+
+  do {
+    const res = await client.send(
+      new ListObjectsV2Command({
+        Bucket: cfg.bucket,
+        Prefix: prefix,
+        ContinuationToken: continuationToken,
+      })
+    );
+    for (const item of res.Contents ?? []) {
+      if (item.Key) {
+        results.push({
+          key: item.Key,
+          size: item.Size ?? 0,
+          lastModified: item.LastModified ?? null,
+        });
+      }
+    }
+    continuationToken = res.IsTruncated ? res.NextContinuationToken : undefined;
+  } while (continuationToken);
+
+  return results;
+}
+
+export async function headS3Object(key: string): Promise<Record<string, string>> {
+  const client = getS3Client();
+  if (!client) return {};
+  const cfg = getS3Config();
+  const res = await client.send(
+    new HeadObjectCommand({
+      Bucket: cfg.bucket,
+      Key: key,
+    })
+  );
+  return res.Metadata ?? {};
+}
+
+export async function getS3ObjectBuffer(key: string): Promise<Buffer> {
+  const client = getS3Client();
+  if (!client) {
+    throw new Error("S3/R2 storage is not configured.");
+  }
+  const cfg = getS3Config();
+  const res = await client.send(
+    new GetObjectCommand({
+      Bucket: cfg.bucket,
+      Key: key,
+    })
+  );
+  if (!res.Body) {
+    throw new Error(`Empty response body for key ${key}`);
+  }
+  const bytes = await res.Body.transformToByteArray();
+  return Buffer.from(bytes);
+}
+
+export async function deleteS3Objects(keys: string[]): Promise<number> {
+  const client = getS3Client();
+  if (!client || keys.length === 0) return 0;
+  const cfg = getS3Config();
+  await client.send(
+    new DeleteObjectsCommand({
+      Bucket: cfg.bucket,
+      Delete: {
+        Objects: keys.map((Key) => ({ Key })),
+        Quiet: true,
+      },
+    })
+  );
+  return keys.length;
 }

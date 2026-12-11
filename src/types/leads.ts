@@ -110,6 +110,7 @@ export interface CompanyLeadDTO {
   updatedByUserId?: string | null;
   createdByUser?: LeadUserRefDTO | null;
   updatedByUser?: LeadUserRefDTO | null;
+  deletedAt?: string | null;
   createdAt: string;
   updatedAt: string;
   jobSignals: JobSignalDTO[];
