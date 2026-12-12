@@ -98,6 +98,9 @@ export default function DashboardPage() {
   const [pendingSignalHireIds, setPendingSignalHireIds] = useState<
     Record<string, boolean>
   >({});
+  const [timedOutSignalHireIds, setTimedOutSignalHireIds] = useState<
+    Record<string, boolean>
+  >({});
   const [promotingSecondary, setPromotingSecondary] = useState<
     Record<string, "email" | "phone" | null>
   >({});
@@ -704,6 +707,7 @@ export default function DashboardPage() {
       }
 
       if (provider === "SIGNALHIRE" && data.status === "pending") {
+        setTimedOutSignalHireIds((prev) => ({ ...prev, [lead.id]: false }));
         setPendingSignalHireIds((prev) => ({ ...prev, [lead.id]: true }));
         setRestoredToast(
           `SignalHire lookup queued for ${lead.companyName} (ID: ${
@@ -711,7 +715,7 @@ export default function DashboardPage() {
           }). Waiting for webhook...`
         );
         let attempts = 0;
-        const maxAttempts = 12; // ~48s total
+        const maxAttempts = 15; // 60s total (15 × 4s)
         const pollTimer = setInterval(async () => {
           attempts += 1;
           try {
@@ -740,8 +744,16 @@ export default function DashboardPage() {
                   setRestoredToast(
                     `SignalHire callback received for ${refreshed.companyName}.`
                   );
+                } else {
+                  setRestoredToast(
+                    `SignalHire completed for ${refreshed.companyName} (no new match).`
+                  );
                 }
                 setPendingSignalHireIds((prev) => ({
+                  ...prev,
+                  [lead.id]: false,
+                }));
+                setTimedOutSignalHireIds((prev) => ({
                   ...prev,
                   [lead.id]: false,
                 }));
@@ -754,6 +766,10 @@ export default function DashboardPage() {
           }
           if (attempts >= maxAttempts) {
             setPendingSignalHireIds((prev) => ({ ...prev, [lead.id]: false }));
+            setTimedOutSignalHireIds((prev) => ({ ...prev, [lead.id]: true }));
+            setErrorToast(
+              `SignalHire callback timed out after 60s for ${lead.companyName}. Click "Timed out / Retry" to try again.`
+            );
             clearInterval(pollTimer);
           }
         }, 4000);
@@ -2055,11 +2071,15 @@ export default function DashboardPage() {
                                             "SIGNALHIRE" ||
                                           lead.secondaryPhoneSource ===
                                             "SIGNALHIRE";
+                                        const timedOutSh = Boolean(
+                                          timedOutSignalHireIds[lead.id]
+                                        );
                                         const pendingSh =
                                           Boolean(
                                             pendingSignalHireIds[lead.id]
                                           ) ||
-                                          Boolean(lead.signalHireRequestId);
+                                          (Boolean(lead.signalHireRequestId) &&
+                                            !timedOutSh);
                                         const loadingSh =
                                           enrichingProvider[lead.id] ===
                                           "SIGNALHIRE";
@@ -2076,6 +2096,8 @@ export default function DashboardPage() {
                                                 ? "Configure API key in Admin Panel"
                                                 : pendingSh
                                                 ? "Awaiting SignalHire callback..."
+                                                : timedOutSh
+                                                ? "Timed out after 60s — click to retry SignalHire"
                                                 : hasSignalHire
                                                 ? "Verified via SignalHire (click to refresh)"
                                                 : "Lookup secondary email/phone via SignalHire"
@@ -2092,6 +2114,8 @@ export default function DashboardPage() {
                                                 ? "cursor-not-allowed border-slate-200 bg-slate-100 text-slate-400"
                                                 : pendingSh
                                                 ? "animate-pulse border-amber-200 bg-amber-50 text-amber-700"
+                                                : timedOutSh
+                                                ? "border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100"
                                                 : hasSignalHire
                                                 ? "border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
                                                 : "border-violet-200 bg-violet-50 text-violet-700 hover:bg-violet-100"
@@ -2104,6 +2128,8 @@ export default function DashboardPage() {
                                             ) : null}
                                             {pendingSh
                                               ? "Pending..."
+                                              : timedOutSh
+                                              ? "Timed out / Retry"
                                               : "SignalHire"}
                                           </button>
                                         );
