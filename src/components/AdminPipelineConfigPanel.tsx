@@ -27,6 +27,8 @@ interface PipelineConfigState {
   googleMapsMaxLookupsPerRun: number;
   enableHarvestDecisionMakerFallback: boolean;
   harvestMaxCompaniesPerRun: number;
+  contactOutConfigured?: boolean;
+  signalHireConfigured?: boolean;
   updatedBy: string | null;
   updatedAt: string | null;
 }
@@ -45,12 +47,16 @@ const DEFAULT_STATE: PipelineConfigState = {
   googleMapsMaxLookupsPerRun: 15,
   enableHarvestDecisionMakerFallback: true,
   harvestMaxCompaniesPerRun: 10,
+  contactOutConfigured: false,
+  signalHireConfigured: false,
   updatedBy: null,
   updatedAt: null,
 };
 
 export function AdminPipelineConfigPanel() {
   const [config, setConfig] = useState<PipelineConfigState>(DEFAULT_STATE);
+  const [contactOutKeyInput, setContactOutKeyInput] = useState("");
+  const [signalHireKeyInput, setSignalHireKeyInput] = useState("");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<{
@@ -131,6 +137,12 @@ export function AdminPipelineConfigPanel() {
             enableHarvestDecisionMakerFallback:
               config.enableHarvestDecisionMakerFallback,
             harvestMaxCompaniesPerRun: config.harvestMaxCompaniesPerRun,
+            ...(contactOutKeyInput.trim()
+              ? { contactOutApiKey: contactOutKeyInput.trim() }
+              : {}),
+            ...(signalHireKeyInput.trim()
+              ? { signalHireApiKey: signalHireKeyInput.trim() }
+              : {}),
           },
         }),
       });
@@ -145,6 +157,8 @@ export function AdminPipelineConfigPanel() {
       if (data.pipelineConfig) {
         setConfig(data.pipelineConfig);
       }
+      setContactOutKeyInput("");
+      setSignalHireKeyInput("");
       setNotice({
         type: "success",
         text: `Saved pipeline limits: ${data.pipelineConfig?.targetLeadsPerRun ?? config.targetLeadsPerRun} net-new leads/run, ${data.pipelineConfig?.targetLeadsPerPortal ?? config.targetLeadsPerPortal}/portal.`,
@@ -445,6 +459,79 @@ export function AdminPipelineConfigPanel() {
                   Runs only when a company has a LinkedIn company URL and no
                   verified CEO/Founder/Owner/HR Head yet (max 3 profiles/company).
                 </p>
+              </div>
+            </div>
+          </div>
+
+          <div className="space-y-3">
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-600">
+              On-Demand Verification Providers (Per-Lead Buttons)
+            </h3>
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+              <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-4 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="contactout-api-key"
+                    className="text-xs font-semibold text-slate-900"
+                  >
+                    ContactOut API Token
+                  </label>
+                  <span
+                    className={cn(
+                      "rounded-full px-2 py-0.5 text-[10px] font-semibold",
+                      config.contactOutConfigured
+                        ? "bg-emerald-100 text-emerald-800"
+                        : "bg-slate-200 text-slate-600"
+                    )}
+                  >
+                    {config.contactOutConfigured ? "Configured" : "Not Set"}
+                  </span>
+                </div>
+                <input
+                  id="contactout-api-key"
+                  type="password"
+                  value={contactOutKeyInput}
+                  onChange={(e) => setContactOutKeyInput(e.target.value)}
+                  placeholder={
+                    config.contactOutConfigured
+                      ? "•••••••••••• (leave blank to keep existing)"
+                      : "Paste ContactOut API token..."
+                  }
+                  className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 focus:border-indigo-500 focus:outline-none"
+                />
+              </div>
+
+              <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-4 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="signalhire-api-key"
+                    className="text-xs font-semibold text-slate-900"
+                  >
+                    SignalHire API Key
+                  </label>
+                  <span
+                    className={cn(
+                      "rounded-full px-2 py-0.5 text-[10px] font-semibold",
+                      config.signalHireConfigured
+                        ? "bg-emerald-100 text-emerald-800"
+                        : "bg-slate-200 text-slate-600"
+                    )}
+                  >
+                    {config.signalHireConfigured ? "Configured" : "Not Set"}
+                  </span>
+                </div>
+                <input
+                  id="signalhire-api-key"
+                  type="password"
+                  value={signalHireKeyInput}
+                  onChange={(e) => setSignalHireKeyInput(e.target.value)}
+                  placeholder={
+                    config.signalHireConfigured
+                      ? "•••••••••••• (leave blank to keep existing)"
+                      : "Paste SignalHire API key..."
+                  }
+                  className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 focus:border-indigo-500 focus:outline-none"
+                />
               </div>
             </div>
           </div>

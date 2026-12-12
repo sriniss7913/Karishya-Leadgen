@@ -50,6 +50,8 @@ export async function PATCH(req: NextRequest) {
         googleMapsMaxLookupsPerRun?: number;
         enableHarvestDecisionMakerFallback?: boolean;
         harvestMaxCompaniesPerRun?: number;
+        contactOutApiKey?: string;
+        signalHireApiKey?: string;
       };
     };
     try {

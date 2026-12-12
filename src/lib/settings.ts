@@ -26,6 +26,10 @@ export interface PipelineConfigDTO {
   googleMapsMaxLookupsPerRun: number;
   enableHarvestDecisionMakerFallback: boolean;
   harvestMaxCompaniesPerRun: number;
+  contactOutConfigured?: boolean;
+  signalHireConfigured?: boolean;
+  contactOutApiKey?: string;
+  signalHireApiKey?: string;
   updatedBy: string | null;
   updatedAt: string | null;
 }
@@ -44,6 +48,8 @@ export const DEFAULT_PIPELINE_CONFIG: PipelineConfigDTO = {
   googleMapsMaxLookupsPerRun: 15,
   enableHarvestDecisionMakerFallback: true,
   harvestMaxCompaniesPerRun: 10,
+  contactOutConfigured: false,
+  signalHireConfigured: false,
   updatedBy: null,
   updatedAt: null,
 };
@@ -98,8 +104,14 @@ export async function getPipelineConfig(): Promise<PipelineConfigDTO> {
       return {
         ...DEFAULT_PIPELINE_CONFIG,
         perActorRawLimit: { ...DEFAULT_PIPELINE_CONFIG.perActorRawLimit },
+        contactOutConfigured: Boolean(process.env.CONTACTOUT_API_KEY?.trim()),
+        signalHireConfigured: Boolean(process.env.SIGNALHIRE_API_KEY?.trim()),
       };
     }
+    const contactOutKey =
+      row.contactOutApiKey?.trim() || process.env.CONTACTOUT_API_KEY?.trim() || "";
+    const signalHireKey =
+      row.signalHireApiKey?.trim() || process.env.SIGNALHIRE_API_KEY?.trim() || "";
     return {
       targetLeadsPerRun: clampPositiveInt(
         row.targetLeadsPerRun,
@@ -128,6 +140,8 @@ export async function getPipelineConfig(): Promise<PipelineConfigDTO> {
         DEFAULT_PIPELINE_CONFIG.harvestMaxCompaniesPerRun,
         100
       ),
+      contactOutConfigured: Boolean(contactOutKey),
+      signalHireConfigured: Boolean(signalHireKey),
       updatedBy: row.updatedBy ?? null,
       updatedAt: row.updatedAt ? row.updatedAt.toISOString() : null,
     };
@@ -135,6 +149,35 @@ export async function getPipelineConfig(): Promise<PipelineConfigDTO> {
     return {
       ...DEFAULT_PIPELINE_CONFIG,
       perActorRawLimit: { ...DEFAULT_PIPELINE_CONFIG.perActorRawLimit },
+      contactOutConfigured: Boolean(process.env.CONTACTOUT_API_KEY?.trim()),
+      signalHireConfigured: Boolean(process.env.SIGNALHIRE_API_KEY?.trim()),
+    };
+  }
+}
+
+export async function getProviderApiKeys(): Promise<{
+  contactOutApiKey: string;
+  signalHireApiKey: string;
+}> {
+  try {
+    const row = await prisma.pipelineConfig.findUnique({
+      where: { id: GLOBAL_SETTINGS_ID },
+      select: { contactOutApiKey: true, signalHireApiKey: true },
+    });
+    return {
+      contactOutApiKey:
+        row?.contactOutApiKey?.trim() ||
+        process.env.CONTACTOUT_API_KEY?.trim() ||
+        "",
+      signalHireApiKey:
+        row?.signalHireApiKey?.trim() ||
+        process.env.SIGNALHIRE_API_KEY?.trim() ||
+        "",
+    };
+  } catch {
+    return {
+      contactOutApiKey: process.env.CONTACTOUT_API_KEY?.trim() || "",
+      signalHireApiKey: process.env.SIGNALHIRE_API_KEY?.trim() || "",
     };
   }
 }
@@ -148,10 +191,13 @@ export async function updatePipelineConfig(
     googleMapsMaxLookupsPerRun?: unknown;
     enableHarvestDecisionMakerFallback?: unknown;
     harvestMaxCompaniesPerRun?: unknown;
+    contactOutApiKey?: unknown;
+    signalHireApiKey?: unknown;
   },
   adminEmail: string
 ): Promise<PipelineConfigDTO> {
   const current = await getPipelineConfig();
+  const existingKeys = await getProviderApiKeys();
   const nextTargetLeadsPerRun = clampPositiveInt(
     input.targetLeadsPerRun,
     current.targetLeadsPerRun
@@ -183,6 +229,15 @@ export async function updatePipelineConfig(
     100
   );
 
+  const nextContactOutKey =
+    typeof input.contactOutApiKey === "string" && input.contactOutApiKey.trim()
+      ? input.contactOutApiKey.trim()
+      : existingKeys.contactOutApiKey;
+  const nextSignalHireKey =
+    typeof input.signalHireApiKey === "string" && input.signalHireApiKey.trim()
+      ? input.signalHireApiKey.trim()
+      : existingKeys.signalHireApiKey;
+
   const saved = await prisma.pipelineConfig.upsert({
     where: { id: GLOBAL_SETTINGS_ID },
     update: {
@@ -193,6 +248,14 @@ export async function updatePipelineConfig(
       googleMapsMaxLookupsPerRun: nextMapsMax,
       enableHarvestDecisionMakerFallback: nextEnableHarvest,
       harvestMaxCompaniesPerRun: nextHarvestMax,
+      ...(typeof input.contactOutApiKey === "string" &&
+      input.contactOutApiKey.trim()
+        ? { contactOutApiKey: input.contactOutApiKey.trim() }
+        : {}),
+      ...(typeof input.signalHireApiKey === "string" &&
+      input.signalHireApiKey.trim()
+        ? { signalHireApiKey: input.signalHireApiKey.trim() }
+        : {}),
       updatedBy: adminEmail,
     },
     create: {
@@ -204,6 +267,8 @@ export async function updatePipelineConfig(
       googleMapsMaxLookupsPerRun: nextMapsMax,
       enableHarvestDecisionMakerFallback: nextEnableHarvest,
       harvestMaxCompaniesPerRun: nextHarvestMax,
+      contactOutApiKey: nextContactOutKey,
+      signalHireApiKey: nextSignalHireKey,
       updatedBy: adminEmail,
     },
   });
@@ -216,6 +281,12 @@ export async function updatePipelineConfig(
     googleMapsMaxLookupsPerRun: saved.googleMapsMaxLookupsPerRun,
     enableHarvestDecisionMakerFallback: saved.enableHarvestDecisionMakerFallback,
     harvestMaxCompaniesPerRun: saved.harvestMaxCompaniesPerRun,
+    contactOutConfigured: Boolean(
+      saved.contactOutApiKey?.trim() || process.env.CONTACTOUT_API_KEY?.trim()
+    ),
+    signalHireConfigured: Boolean(
+      saved.signalHireApiKey?.trim() || process.env.SIGNALHIRE_API_KEY?.trim()
+    ),
     updatedBy: saved.updatedBy,
     updatedAt: saved.updatedAt.toISOString(),
   };

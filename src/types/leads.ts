@@ -62,6 +62,9 @@ export interface DecisionMakerDTO {
   linkedinProfileUrl: string | null;
   apolloPersonId: string | null;
   confidenceNote: string;
+  secondaryEmail?: string | null;
+  secondaryPhone?: string | null;
+  verificationSource?: string | null;
   createdAt: string;
 }
 
@@ -103,6 +106,11 @@ export interface CompanyLeadDTO {
   outreachPitch: string;
   emailsSentCount?: number;
   lastEmailedAt?: string | null;
+  secondaryEmail?: string | null;
+  secondaryEmailSource?: string | null;
+  secondaryPhone?: string | null;
+  secondaryPhoneSource?: string | null;
+  signalHireRequestId?: string | null;
   lastEnrichedAt: string | null;
   apifyDeepScanStatus: ApifyDeepScanStatus;
   apifyDeepScanError: string | null;

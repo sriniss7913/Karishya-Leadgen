@@ -1,0 +1,255 @@
+import { NextRequest, NextResponse } from "next/server";
+import { guardApprovedUser } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+import { getProviderApiKeys } from "@/lib/settings";
+import { recordActivityLog, recordApiUsage } from "@/lib/telemetry";
+import { enrichWithContactOut } from "@/services/contactOutService";
+import { requestSignalHireLookup } from "@/services/signalHireService";
+
+export const dynamic = "force-dynamic";
+
+type RouteContext = {
+  params: Promise<{ id: string }>;
+};
+
+export async function POST(req: NextRequest, context: RouteContext) {
+  const auth = await guardApprovedUser(req);
+  if (auth.errorResponse) return auth.errorResponse;
+
+  const { id } = await context.params;
+  let body: { provider?: unknown; decisionMakerId?: unknown };
+  try {
+    body = await req.json();
+  } catch {
+    return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
+  }
+
+  const provider =
+    body.provider === "CONTACTOUT" || body.provider === "SIGNALHIRE"
+      ? body.provider
+      : null;
+
+  if (!provider) {
+    return NextResponse.json(
+      { error: 'provider must be "CONTACTOUT" or "SIGNALHIRE".' },
+      { status: 400 }
+    );
+  }
+
+  const keys = await getProviderApiKeys();
+  if (provider === "CONTACTOUT" && !keys.contactOutApiKey) {
+    return NextResponse.json(
+      { error: "ContactOut API key is not configured in Admin Panel." },
+      { status: 400 }
+    );
+  }
+  if (provider === "SIGNALHIRE" && !keys.signalHireApiKey) {
+    return NextResponse.json(
+      { error: "SignalHire API key is not configured in Admin Panel." },
+      { status: 400 }
+    );
+  }
+
+  const lead = await prisma.companyLead.findUnique({
+    where: { id },
+    include: {
+      decisionMakers: { orderBy: { createdAt: "asc" } },
+      jobSignals: { orderBy: { discoveredAt: "desc" } },
+    },
+  });
+
+  if (!lead || lead.deletedAt) {
+    return NextResponse.json({ error: "Lead not found." }, { status: 404 });
+  }
+
+  const dmId =
+    typeof body.decisionMakerId === "string"
+      ? body.decisionMakerId.trim()
+      : "";
+  const targetDm =
+    (dmId ? lead.decisionMakers.find((d) => d.id === dmId) : null) ??
+    lead.decisionMakers[0] ??
+    null;
+
+  const startedAt = Date.now();
+
+  if (provider === "CONTACTOUT") {
+    try {
+      const result = await enrichWithContactOut({
+        apiKey: keys.contactOutApiKey,
+        linkedinUrl: targetDm?.linkedinProfileUrl || null,
+        fullName: targetDm?.fullName || null,
+        companyName: lead.companyName,
+        domain: lead.domain,
+      });
+
+      await prisma.$transaction(async (tx) => {
+        if (targetDm && (result.email || result.phone)) {
+          await tx.decisionMaker.update({
+            where: { id: targetDm.id },
+            data: {
+              ...(result.email ? { secondaryEmail: result.email } : {}),
+              ...(result.phone ? { secondaryPhone: result.phone } : {}),
+              verificationSource: "CONTACTOUT",
+            },
+          });
+        }
+
+        await tx.companyLead.update({
+          where: { id: lead.id },
+          data: {
+            ...(result.email
+              ? {
+                  secondaryEmail: result.email,
+                  secondaryEmailSource: "CONTACTOUT",
+                }
+              : {}),
+            ...(result.phone
+              ? {
+                  secondaryPhone: result.phone,
+                  secondaryPhoneSource: "CONTACTOUT",
+                }
+              : {}),
+            updatedByUserId: auth.user.id,
+          },
+        });
+      });
+
+      const updatedLead = await prisma.companyLead.findUnique({
+        where: { id: lead.id },
+        include: {
+          jobSignals: { orderBy: { discoveredAt: "desc" } },
+          decisionMakers: { orderBy: { createdAt: "asc" } },
+          outreachLogs: { orderBy: [{ stepNumber: "asc" }, { sentAt: "desc" }] },
+          createdByUser: { select: { id: true, fullName: true, email: true } },
+          updatedByUser: { select: { id: true, fullName: true, email: true } },
+        },
+      });
+
+      await Promise.all([
+        recordApiUsage({
+          provider: "contactout",
+          operation: "people_enrich",
+          modelOrActor: "contactout_v1",
+          status: "SUCCESS",
+          httpStatus: result.rawStatus,
+          unitsCount: 1,
+          durationMs: Date.now() - startedAt,
+          userId: auth.user.id,
+        }),
+        recordActivityLog({
+          userId: auth.user.id,
+          companyLeadId: lead.id,
+          action: "CONTACTOUT_ENRICH",
+          details: `${auth.user.email} queried ContactOut for ${lead.companyName}: email=${
+            result.email || "none"
+          }, phone=${result.phone || "none"}`,
+          metadata: {
+            provider: "CONTACTOUT",
+            secondaryEmail: result.email,
+            secondaryPhone: result.phone,
+          },
+        }),
+      ]);
+
+      return NextResponse.json({
+        status: "completed",
+        secondaryEmail: result.email,
+        secondaryPhone: result.phone,
+        source: "CONTACTOUT",
+        lead: updatedLead,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      await recordApiUsage({
+        provider: "contactout",
+        operation: "people_enrich",
+        modelOrActor: "contactout_v1",
+        status: "ERROR",
+        durationMs: Date.now() - startedAt,
+        errorMessage: msg,
+        userId: auth.user.id,
+      });
+      return NextResponse.json({ error: msg }, { status: 502 });
+    }
+  }
+
+  // SIGNALHIRE (Async Callback)
+  const targetItem =
+    targetDm?.linkedinProfileUrl?.trim() ||
+    targetDm?.email?.trim() ||
+    targetDm?.phoneOrWhatsapp?.trim() ||
+    lead.secondaryEmail?.trim() ||
+    lead.secondaryPhone?.trim() ||
+    lead.linkedinUrl?.trim() ||
+    "";
+
+  if (!targetItem) {
+    return NextResponse.json(
+      {
+        error:
+          "SignalHire requires a LinkedIn URL, email, or phone number on the lead.",
+      },
+      { status: 400 }
+    );
+  }
+
+  const baseUrl = (
+    process.env.NEXT_PUBLIC_APP_URL?.trim() ||
+    process.env.APP_URL?.trim() ||
+    req.nextUrl.origin
+  ).replace(/\/$/, "");
+  const callbackUrl = `${baseUrl}/api/webhooks/signalhire`;
+
+  try {
+    const { requestId } = await requestSignalHireLookup({
+      apiKey: keys.signalHireApiKey,
+      item: targetItem,
+      callbackUrl,
+    });
+
+    await prisma.companyLead.update({
+      where: { id: lead.id },
+      data: {
+        signalHireRequestId: requestId,
+        updatedByUserId: auth.user.id,
+      },
+    });
+
+    await Promise.all([
+      recordApiUsage({
+        provider: "signalhire",
+        operation: "candidate_search",
+        modelOrActor: "signalhire_v1",
+        status: "SUCCESS",
+        unitsCount: 1,
+        durationMs: Date.now() - startedAt,
+        userId: auth.user.id,
+      }),
+      recordActivityLog({
+        userId: auth.user.id,
+        companyLeadId: lead.id,
+        action: "SIGNALHIRE_REQUESTED",
+        details: `${auth.user.email} requested SignalHire lookup for ${lead.companyName} (requestId=${requestId}).`,
+        metadata: { provider: "SIGNALHIRE", requestId, targetItem },
+      }),
+    ]);
+
+    return NextResponse.json({
+      status: "pending",
+      requestId,
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    await recordApiUsage({
+      provider: "signalhire",
+      operation: "candidate_search",
+      modelOrActor: "signalhire_v1",
+      status: "ERROR",
+      durationMs: Date.now() - startedAt,
+      errorMessage: msg,
+      userId: auth.user.id,
+    });
+    return NextResponse.json({ error: msg }, { status: 502 });
+  }
+}

@@ -38,6 +38,8 @@ export async function GET() {
     geminiConfigured,
     apifyConfigured,
     apolloConfigured,
+    contactOutConfigured: Boolean(pipelineConfig.contactOutConfigured),
+    signalHireConfigured: Boolean(pipelineConfig.signalHireConfigured),
     redisConfigured,
     model: activeModel,
     pipelineConfig,

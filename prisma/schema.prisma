@@ -122,6 +122,11 @@ model CompanyLead {
   outreachPitch       String              @default("") @db.Text
   emailsSentCount     Int                 @default(0) @map("emails_sent_count")
   lastEmailedAt       DateTime?           @map("last_emailed_at")
+  secondaryEmail      String?             @map("secondary_email")
+  secondaryEmailSource String?            @map("secondary_email_source")
+  secondaryPhone      String?             @map("secondary_phone")
+  secondaryPhoneSource String?            @map("secondary_phone_source")
+  signalHireRequestId String?             @map("signal_hire_request_id")
   lastEnrichedAt      DateTime?
   apifyDeepScanStatus ApifyDeepScanStatus @default(PENDING) @map("apify_deep_scan_status")
   apifyDeepScanError  String?             @map("apify_deep_scan_error") @db.Text
@@ -142,6 +147,7 @@ model CompanyLead {
   @@index([industryDomain])
   @@index([employeeCount])
   @@index([deletedAt])
+  @@index([signalHireRequestId])
 }
 
 model JobSignal {
@@ -180,6 +186,9 @@ model DecisionMaker {
   linkedinProfileUrl String?
   apolloPersonId     String?           @unique
   confidenceNote     String            @default("")
+  secondaryEmail     String?           @map("secondary_email")
+  secondaryPhone     String?           @map("secondary_phone")
+  verificationSource String?           @map("verification_source")
   deletedAt          DateTime?         @map("deleted_at")
   createdAt          DateTime          @default(now())
 
@@ -283,6 +292,8 @@ model PipelineConfig {
   googleMapsMaxLookupsPerRun         Int      @default(15) @map("google_maps_max_lookups_per_run")
   enableHarvestDecisionMakerFallback Boolean  @default(true) @map("enable_harvest_decision_maker_fallback")
   harvestMaxCompaniesPerRun          Int      @default(10) @map("harvest_max_companies_per_run")
+  contactOutApiKey                   String   @default("") @map("contact_out_api_key") @db.Text
+  signalHireApiKey                   String   @default("") @map("signal_hire_api_key") @db.Text
   updatedBy                          String?  @map("updated_by")
   updatedAt                          DateTime @updatedAt @map("updated_at")
 }

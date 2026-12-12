@@ -5,11 +5,14 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   AlertTriangle,
+  ArrowUpRight,
   Briefcase,
   Building2,
+  Check,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Copy,
   Download,
   ExternalLink,
   Filter,
@@ -87,6 +90,18 @@ export default function DashboardPage() {
   const [geminiConfigured, setGeminiConfigured] = useState(true);
   const [apifyConfigured, setApifyConfigured] = useState(true);
   const [apolloConfigured, setApolloConfigured] = useState(true);
+  const [contactOutConfigured, setContactOutConfigured] = useState(false);
+  const [signalHireConfigured, setSignalHireConfigured] = useState(false);
+  const [enrichingProvider, setEnrichingProvider] = useState<
+    Record<string, "CONTACTOUT" | "SIGNALHIRE" | null>
+  >({});
+  const [pendingSignalHireIds, setPendingSignalHireIds] = useState<
+    Record<string, boolean>
+  >({});
+  const [promotingSecondary, setPromotingSecondary] = useState<
+    Record<string, "email" | "phone" | null>
+  >({});
+  const [copiedText, setCopiedText] = useState<string | null>(null);
   const [targetLeadsPerRun, setTargetLeadsPerRun] = useState(40);
   const [targetLeadsPerPortal, setTargetLeadsPerPortal] = useState(10);
   const [dbError, setDbError] = useState<string | null>(null);
@@ -152,6 +167,8 @@ export default function DashboardPage() {
       setGeminiConfigured(Boolean(data.geminiConfigured));
       setApifyConfigured(Boolean(data.apifyConfigured));
       setApolloConfigured(Boolean(data.apolloConfigured));
+      setContactOutConfigured(Boolean(data.contactOutConfigured));
+      setSignalHireConfigured(Boolean(data.signalHireConfigured));
       if (data.model) {
         setSelectedModel(resolveGeminiModel(data.model));
       }
@@ -627,6 +644,138 @@ export default function DashboardPage() {
       setDbError("Network error while purging Trash.");
     } finally {
       setPurgingTrash(false);
+    }
+  };
+
+  const handleCopyText = async (value: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedText(value);
+      setTimeout(() => {
+        setCopiedText((prev) => (prev === value ? null : prev));
+      }, 1800);
+    } catch {
+      // Clipboard blocked
+    }
+  };
+
+  const handleEnrichProvider = async (
+    lead: CompanyLeadDTO,
+    provider: "CONTACTOUT" | "SIGNALHIRE"
+  ) => {
+    setEnrichingProvider((prev) => ({ ...prev, [lead.id]: provider }));
+    setDbError(null);
+    try {
+      const res = await fetch(`/api/leads/${lead.id}/enrich-provider`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ provider }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setDbError(data.error || `${provider} lookup failed.`);
+        return;
+      }
+
+      if (provider === "CONTACTOUT" && data.lead) {
+        const updated = data.lead as CompanyLeadDTO;
+        setLeads((prev) => prev.map((l) => (l.id === updated.id ? updated : l)));
+        setSelectedLead((prev) => (prev?.id === updated.id ? updated : prev));
+        setRestoredToast(
+          `ContactOut enriched ${lead.companyName}${
+            updated.secondaryEmail || updated.secondaryPhone
+              ? " (secondary contact saved)"
+              : " (no new contact returned)"
+          }.`
+        );
+        return;
+      }
+
+      if (provider === "SIGNALHIRE" && data.status === "pending") {
+        setPendingSignalHireIds((prev) => ({ ...prev, [lead.id]: true }));
+        let attempts = 0;
+        const maxAttempts = 12; // ~48s total
+        const pollTimer = setInterval(async () => {
+          attempts += 1;
+          try {
+            const pollRes = await fetch(`/api/leads/${lead.id}`, {
+              cache: "no-store",
+            });
+            if (pollRes.ok) {
+              const pollData = await pollRes.json();
+              const refreshed = pollData.lead as CompanyLeadDTO | undefined;
+              if (
+                refreshed &&
+                (refreshed.secondaryEmailSource === "SIGNALHIRE" ||
+                  refreshed.secondaryPhoneSource === "SIGNALHIRE" ||
+                  !refreshed.signalHireRequestId)
+              ) {
+                setLeads((prev) =>
+                  prev.map((l) => (l.id === refreshed.id ? refreshed : l))
+                );
+                setSelectedLead((prev) =>
+                  prev?.id === refreshed.id ? refreshed : prev
+                );
+                if (
+                  refreshed.secondaryEmailSource === "SIGNALHIRE" ||
+                  refreshed.secondaryPhoneSource === "SIGNALHIRE"
+                ) {
+                  setRestoredToast(
+                    `SignalHire callback received for ${refreshed.companyName}.`
+                  );
+                }
+                setPendingSignalHireIds((prev) => ({
+                  ...prev,
+                  [lead.id]: false,
+                }));
+                clearInterval(pollTimer);
+                return;
+              }
+            }
+          } catch {
+            // retry next tick
+          }
+          if (attempts >= maxAttempts) {
+            setPendingSignalHireIds((prev) => ({ ...prev, [lead.id]: false }));
+            clearInterval(pollTimer);
+          }
+        }, 4000);
+      }
+    } catch {
+      setDbError(`Network error while querying ${provider}.`);
+    } finally {
+      setEnrichingProvider((prev) => ({ ...prev, [lead.id]: null }));
+    }
+  };
+
+  const handlePromoteSecondary = async (
+    lead: CompanyLeadDTO,
+    field: "email" | "phone"
+  ) => {
+    setPromotingSecondary((prev) => ({ ...prev, [lead.id]: field }));
+    try {
+      const res = await fetch(`/api/leads/${lead.id}/promote-secondary`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ field }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setDbError(data.error || "Failed to promote secondary contact.");
+        return;
+      }
+      if (data.lead) {
+        const updated = data.lead as CompanyLeadDTO;
+        setLeads((prev) => prev.map((l) => (l.id === updated.id ? updated : l)));
+        setSelectedLead((prev) => (prev?.id === updated.id ? updated : prev));
+        setRestoredToast(
+          `Promoted secondary ${field} to primary for ${lead.companyName}.`
+        );
+      }
+    } catch {
+      setDbError("Network error while promoting secondary contact.");
+    } finally {
+      setPromotingSecondary((prev) => ({ ...prev, [lead.id]: null }));
     }
   };
 
@@ -1504,7 +1653,9 @@ export default function DashboardPage() {
                                 </div>
                               </td>
 
-                              <td className="border-r border-slate-100 px-3.5 py-2.5 align-top">
+                              <td
+                                className="border-r border-slate-100 px-3.5 py-2.5 align-top"
+                              >
                                 {topDm ? (
                                   <div className="space-y-0.5">
                                     <div className="truncate font-medium text-slate-800">
@@ -1530,12 +1681,156 @@ export default function DashboardPage() {
                                         </span>
                                       )}
                                     </div>
+                                    {topDm.phoneOrWhatsapp && topDm.email && (
+                                      <div className="truncate font-mono text-[10px] text-slate-500">
+                                        {topDm.email}
+                                      </div>
+                                    )}
                                   </div>
                                 ) : (
                                   <span className="text-[11px] text-amber-700 font-medium">
                                     Use Find Contact in drawer
                                   </span>
                                 )}
+
+                                {(() => {
+                                  const secEmail =
+                                    lead.secondaryEmail ||
+                                    topDm?.secondaryEmail ||
+                                    null;
+                                  const secEmailSource =
+                                    lead.secondaryEmailSource ||
+                                    topDm?.verificationSource ||
+                                    null;
+                                  const secPhone =
+                                    lead.secondaryPhone ||
+                                    topDm?.secondaryPhone ||
+                                    null;
+                                  const secPhoneSource =
+                                    lead.secondaryPhoneSource ||
+                                    topDm?.verificationSource ||
+                                    null;
+                                  if (!secEmail && !secPhone) return null;
+                                  const secWaDigits = secPhone
+                                    ? formatWhatsAppNumber(secPhone)
+                                    : "";
+
+                                  return (
+                                    <div
+                                      className="mt-1.5 space-y-1 border-t border-slate-100 pt-1.5"
+                                      onClick={(e) => e.stopPropagation()}
+                                    >
+                                      {secEmail && (
+                                        <div className="flex items-center justify-between gap-1 text-[10px]">
+                                          <div className="flex min-w-0 items-center gap-1">
+                                            <span className="shrink-0 rounded bg-sky-100 px-1 py-0.2 font-semibold text-sky-800">
+                                              {secEmailSource === "SIGNALHIRE"
+                                                ? "SignalHire"
+                                                : "ContactOut"}
+                                            </span>
+                                            <span className="truncate font-mono text-slate-700">
+                                              {secEmail}
+                                            </span>
+                                          </div>
+                                          <div className="flex shrink-0 items-center gap-0.5">
+                                            <button
+                                              type="button"
+                                              title="Copy secondary email"
+                                              onClick={() =>
+                                                void handleCopyText(secEmail)
+                                              }
+                                              className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                                            >
+                                              {copiedText === secEmail ? (
+                                                <Check className="h-3 w-3 text-emerald-600" />
+                                              ) : (
+                                                <Copy className="h-3 w-3" />
+                                              )}
+                                            </button>
+                                            <button
+                                              type="button"
+                                              title="Promote to Primary Email"
+                                              disabled={
+                                                promotingSecondary[lead.id] ===
+                                                "email"
+                                              }
+                                              onClick={() =>
+                                                void handlePromoteSecondary(
+                                                  lead,
+                                                  "email"
+                                                )
+                                              }
+                                              className="rounded p-0.5 text-indigo-600 hover:bg-indigo-50 disabled:opacity-50"
+                                            >
+                                              <ArrowUpRight className="h-3 w-3" />
+                                            </button>
+                                          </div>
+                                        </div>
+                                      )}
+
+                                      {secPhone && (
+                                        <div className="flex items-center justify-between gap-1 text-[10px]">
+                                          <div className="flex min-w-0 items-center gap-1">
+                                            <span className="shrink-0 rounded bg-emerald-100 px-1 py-0.2 font-semibold text-emerald-800">
+                                              {secPhoneSource === "SIGNALHIRE"
+                                                ? "SignalHire"
+                                                : "ContactOut"}
+                                            </span>
+                                            <span className="truncate font-mono text-emerald-800 font-semibold">
+                                              {secPhone}
+                                            </span>
+                                          </div>
+                                          <div className="flex shrink-0 items-center gap-0.5">
+                                            <button
+                                              type="button"
+                                              title="Copy secondary phone"
+                                              onClick={() =>
+                                                void handleCopyText(secPhone)
+                                              }
+                                              className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                                            >
+                                              {copiedText === secPhone ? (
+                                                <Check className="h-3 w-3 text-emerald-600" />
+                                              ) : (
+                                                <Copy className="h-3 w-3" />
+                                              )}
+                                            </button>
+                                            {secWaDigits && (
+                                              <a
+                                                href={`https://wa.me/${secWaDigits}?text=${encodeURIComponent(
+                                                  staticPitch
+                                                )}`}
+                                                target="_blank"
+                                                rel="noopener noreferrer"
+                                                title={`WhatsApp +${secWaDigits}`}
+                                                className="rounded p-0.5 text-emerald-600 hover:bg-emerald-50"
+                                              >
+                                                <MessageCircle className="h-3 w-3" />
+                                              </a>
+                                            )}
+                                            <button
+                                              type="button"
+                                              title="Promote to Primary Phone"
+                                              disabled={
+                                                promotingSecondary[lead.id] ===
+                                                "phone"
+                                              }
+                                              onClick={() =>
+                                                void handlePromoteSecondary(
+                                                  lead,
+                                                  "phone"
+                                                )
+                                              }
+                                              className="rounded p-0.5 text-indigo-600 hover:bg-indigo-50 disabled:opacity-50"
+                                            >
+                                              <ArrowUpRight className="h-3 w-3" />
+                                            </button>
+                                          </div>
+                                        </div>
+                                      )}
+                                    </div>
+                                  );
+                                })()}
                               </td>
 
                               <td className="border-r border-slate-100 px-3.5 py-2.5 align-top">
@@ -1616,71 +1911,185 @@ export default function DashboardPage() {
                                 className="px-3 py-2.5 align-top text-right"
                                 onClick={(e) => e.stopPropagation()}
                               >
-                                <div className="inline-flex items-center justify-end gap-1.5">
-                                  {trashMode ? (
-                                    <>
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          void handleRestoreLeads([lead.id])
-                                        }
-                                        title={`Restore ${lead.companyName}`}
-                                        aria-label={`Restore ${lead.companyName}`}
-                                        className="inline-flex items-center justify-center rounded-md border border-emerald-200 bg-emerald-50 p-1.5 text-emerald-700 transition hover:bg-emerald-100"
-                                      >
-                                        <RotateCcw className="h-3.5 w-3.5" />
-                                      </button>
-                                      <button
-                                        type="button"
-                                        disabled={purgingTrash}
-                                        onClick={() =>
-                                          void handlePurgeTrash([lead.id])
-                                        }
-                                        title={`Purge ${lead.companyName} permanently`}
-                                        aria-label={`Purge ${lead.companyName}`}
-                                        className="inline-flex items-center justify-center rounded-md border border-rose-200 bg-rose-50 p-1.5 text-rose-700 transition hover:bg-rose-100 disabled:opacity-50"
-                                      >
-                                        <Trash2 className="h-3.5 w-3.5" />
-                                      </button>
-                                    </>
-                                  ) : (
-                                    <>
-                                      {whatsappDigits ? (
-                                        <a
-                                          href={waHref}
-                                          target="_blank"
-                                          rel="noopener noreferrer"
-                                          title={`WhatsApp +${whatsappDigits}`}
-                                          className="inline-flex items-center justify-center rounded-md bg-emerald-600 p-1.5 text-white shadow-sm transition hover:bg-emerald-700"
-                                        >
-                                          <MessageCircle className="h-3.5 w-3.5" />
-                                        </a>
-                                      ) : (
+                                <div className="flex flex-col items-end gap-1.5">
+                                  <div className="inline-flex items-center justify-end gap-1.5">
+                                    {trashMode ? (
+                                      <>
                                         <button
                                           type="button"
-                                          disabled
-                                          title="No WhatsApp/phone number available yet"
-                                          className="inline-flex items-center justify-center rounded-md border border-slate-200 bg-slate-100 p-1.5 text-slate-400 cursor-not-allowed"
+                                          onClick={() =>
+                                            void handleRestoreLeads([lead.id])
+                                          }
+                                          title={`Restore ${lead.companyName}`}
+                                          aria-label={`Restore ${lead.companyName}`}
+                                          className="inline-flex items-center justify-center rounded-md border border-emerald-200 bg-emerald-50 p-1.5 text-emerald-700 transition hover:bg-emerald-100"
                                         >
-                                          <MessageCircle className="h-3.5 w-3.5" />
+                                          <RotateCcw className="h-3.5 w-3.5" />
                                         </button>
-                                      )}
-
-                                      <button
-                                        type="button"
-                                        disabled={removingLeadId === lead.id}
-                                        onClick={() => void handleRemoveSingleLead(lead)}
-                                        title={`Remove ${lead.companyName}`}
-                                        aria-label={`Remove ${lead.companyName}`}
-                                        className="inline-flex items-center justify-center rounded-md border border-slate-200 bg-white p-1.5 text-slate-500 transition hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-50"
-                                      >
-                                        {removingLeadId === lead.id ? (
-                                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                                        ) : (
+                                        <button
+                                          type="button"
+                                          disabled={purgingTrash}
+                                          onClick={() =>
+                                            void handlePurgeTrash([lead.id])
+                                          }
+                                          title={`Purge ${lead.companyName} permanently`}
+                                          aria-label={`Purge ${lead.companyName}`}
+                                          className="inline-flex items-center justify-center rounded-md border border-rose-200 bg-rose-50 p-1.5 text-rose-700 transition hover:bg-rose-100 disabled:opacity-50"
+                                        >
                                           <Trash2 className="h-3.5 w-3.5" />
+                                        </button>
+                                      </>
+                                    ) : (
+                                      <>
+                                        {whatsappDigits ? (
+                                          <a
+                                            href={waHref}
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            title={`WhatsApp +${whatsappDigits}`}
+                                            className="inline-flex items-center justify-center rounded-md bg-emerald-600 p-1.5 text-white shadow-sm transition hover:bg-emerald-700"
+                                          >
+                                            <MessageCircle className="h-3.5 w-3.5" />
+                                          </a>
+                                        ) : (
+                                          <button
+                                            type="button"
+                                            disabled
+                                            title="No WhatsApp/phone number available yet"
+                                            className="inline-flex items-center justify-center rounded-md border border-slate-200 bg-slate-100 p-1.5 text-slate-400 cursor-not-allowed"
+                                          >
+                                            <MessageCircle className="h-3.5 w-3.5" />
+                                          </button>
                                         )}
-                                      </button>
-                                    </>
+
+                                        <button
+                                          type="button"
+                                          disabled={removingLeadId === lead.id}
+                                          onClick={() => void handleRemoveSingleLead(lead)}
+                                          title={`Remove ${lead.companyName}`}
+                                          aria-label={`Remove ${lead.companyName}`}
+                                          className="inline-flex items-center justify-center rounded-md border border-slate-200 bg-white p-1.5 text-slate-500 transition hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-50"
+                                        >
+                                          {removingLeadId === lead.id ? (
+                                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                          ) : (
+                                            <Trash2 className="h-3.5 w-3.5" />
+                                          )}
+                                        </button>
+                                      </>
+                                    )}
+                                  </div>
+
+                                  {!trashMode && (
+                                    <div className="inline-flex flex-wrap items-center justify-end gap-1">
+                                      {(() => {
+                                        const hasContactOut =
+                                          lead.secondaryEmailSource ===
+                                            "CONTACTOUT" ||
+                                          lead.secondaryPhoneSource ===
+                                            "CONTACTOUT";
+                                        const loadingCo =
+                                          enrichingProvider[lead.id] ===
+                                          "CONTACTOUT";
+                                        return (
+                                          <button
+                                            type="button"
+                                            disabled={
+                                              !contactOutConfigured ||
+                                              loadingCo
+                                            }
+                                            title={
+                                              !contactOutConfigured
+                                                ? "Configure API key in Admin Panel"
+                                                : hasContactOut
+                                                ? "Verified via ContactOut (click to refresh)"
+                                                : "Lookup secondary email/phone via ContactOut"
+                                            }
+                                            onClick={() =>
+                                              void handleEnrichProvider(
+                                                lead,
+                                                "CONTACTOUT"
+                                              )
+                                            }
+                                            className={cn(
+                                              "inline-flex items-center gap-0.5 rounded border px-1.5 py-0.5 text-[10px] font-semibold transition",
+                                              !contactOutConfigured
+                                                ? "cursor-not-allowed border-slate-200 bg-slate-100 text-slate-400"
+                                                : hasContactOut
+                                                ? "border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
+                                                : "border-sky-200 bg-sky-50 text-sky-700 hover:bg-sky-100"
+                                            )}
+                                          >
+                                            {loadingCo ? (
+                                              <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                                            ) : hasContactOut ? (
+                                              <Check className="h-2.5 w-2.5" />
+                                            ) : null}
+                                            ContactOut
+                                          </button>
+                                        );
+                                      })()}
+
+                                      {(() => {
+                                        const hasSignalHire =
+                                          lead.secondaryEmailSource ===
+                                            "SIGNALHIRE" ||
+                                          lead.secondaryPhoneSource ===
+                                            "SIGNALHIRE";
+                                        const pendingSh =
+                                          Boolean(
+                                            pendingSignalHireIds[lead.id]
+                                          ) ||
+                                          Boolean(lead.signalHireRequestId);
+                                        const loadingSh =
+                                          enrichingProvider[lead.id] ===
+                                          "SIGNALHIRE";
+                                        return (
+                                          <button
+                                            type="button"
+                                            disabled={
+                                              !signalHireConfigured ||
+                                              loadingSh ||
+                                              pendingSh
+                                            }
+                                            title={
+                                              !signalHireConfigured
+                                                ? "Configure API key in Admin Panel"
+                                                : pendingSh
+                                                ? "Awaiting SignalHire callback..."
+                                                : hasSignalHire
+                                                ? "Verified via SignalHire (click to refresh)"
+                                                : "Lookup secondary email/phone via SignalHire"
+                                            }
+                                            onClick={() =>
+                                              void handleEnrichProvider(
+                                                lead,
+                                                "SIGNALHIRE"
+                                              )
+                                            }
+                                            className={cn(
+                                              "inline-flex items-center gap-0.5 rounded border px-1.5 py-0.5 text-[10px] font-semibold transition",
+                                              !signalHireConfigured
+                                                ? "cursor-not-allowed border-slate-200 bg-slate-100 text-slate-400"
+                                                : pendingSh
+                                                ? "animate-pulse border-amber-200 bg-amber-50 text-amber-700"
+                                                : hasSignalHire
+                                                ? "border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
+                                                : "border-violet-200 bg-violet-50 text-violet-700 hover:bg-violet-100"
+                                            )}
+                                          >
+                                            {loadingSh ? (
+                                              <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                                            ) : hasSignalHire ? (
+                                              <Check className="h-2.5 w-2.5" />
+                                            ) : null}
+                                            {pendingSh
+                                              ? "Pending..."
+                                              : "SignalHire"}
+                                          </button>
+                                        );
+                                      })()}
+                                    </div>
                                   )}
                                 </div>
                               </td>

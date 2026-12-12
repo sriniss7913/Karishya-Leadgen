@@ -10,7 +10,14 @@ export interface RecordAppLogParams {
 }
 
 export interface RecordApiUsageParams {
-  provider: "gemini" | "apify" | "apollo" | "dns_mx" | "ats_webhook";
+  provider:
+    | "gemini"
+    | "apify"
+    | "apollo"
+    | "contactout"
+    | "signalhire"
+    | "dns_mx"
+    | "ats_webhook";
   operation: string;
   modelOrActor?: string | null;
   status: "SUCCESS" | "ERROR";
