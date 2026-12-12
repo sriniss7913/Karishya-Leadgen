@@ -156,6 +156,7 @@ export interface SearchRunDTO {
   targetRoles: string[];
   locations: string[];
   portals: string[];
+  companySizeTiers?: string[];
   excludeConsultancies: boolean;
   jobsPerPortal: number;
   queryHash: string;

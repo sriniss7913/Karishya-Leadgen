@@ -5,6 +5,7 @@ import { recordActivityLog, recordAppLog } from "@/lib/telemetry";
 import { extractJobsViaApify } from "@/services/apifyService";
 import { qualifyAndPersistJobs } from "@/services/geminiQualifier";
 import {
+  runGoogleMapsPhoneFallbackBatch,
   runTier1ContactDiscovery,
   runTier2ApifyProfileEnrichment,
 } from "@/services/contactEnrichment";
@@ -149,6 +150,7 @@ export async function executeSearchRun(
         searchRunId: run.id,
         excludeRoles: Array.from(usedRoles),
         roundNumber: round,
+        companySizeTiers: run.companySizeTiers,
         perActorRawLimit: pipelineConfig.perActorRawLimit,
         signal,
       });
@@ -191,6 +193,7 @@ export async function executeSearchRun(
         jobs: apifyResult.jobs,
         excludeConsultancies: run.excludeConsultancies,
         industryDomain: run.industryDomain,
+        companySizeTiers: run.companySizeTiers,
         model,
         searchRunId: run.id,
         triggeredByUserId: run.triggeredByUserId,
@@ -347,18 +350,37 @@ export async function executeSearchRun(
 
       await throwIfRunCancelled(run.id, signal);
 
-      // Stage 3: Step 4 Strict Paid Apify Profile Gate (90%)
+      // Stage 2B: Gated Google Maps Phone Enrichment Fallback (75% -> 80%)
+      if (pipelineConfig.enableGoogleMapsPhoneFallback) {
+        await prisma.searchRun.update({
+          where: { id: run.id },
+          data: {
+            progressPercent: 78,
+            currentStage: GENERIC_STAGE_LABELS.TIER2,
+            statusMessage: `Checking Google Maps fallback for leads missing Indian phone numbers...`,
+          },
+        });
+        await runGoogleMapsPhoneFallbackBatch({
+          companyLeadIds: touchedLeadIds,
+          searchRunId: run.id,
+          maxLookups: pipelineConfig.googleMapsMaxLookupsPerRun,
+          signal,
+        });
+      }
+
+      await throwIfRunCancelled(run.id, signal);
+
+      // Stage 3: Targeted HarvestAPI LinkedIn Decision-Maker Fallback (80% -> 95%)
       await prisma.searchRun.update({
         where: { id: run.id },
         data: {
           progressPercent: 80,
           currentStage: GENERIC_STAGE_LABELS.TIER2,
-          statusMessage: `Running strict LinkedIn Profile gate (skipped when email/phone exists) for ${totalLeads} lead(s)...`,
+          statusMessage: `Running targeted senior decision-maker lookup for ${totalLeads} lead(s)...`,
         },
       });
 
-      const step4MaxCap =
-        pipelineConfig.perActorRawLimit.linkedinProfileEnricher;
+      const step4MaxCap = pipelineConfig.harvestMaxCompaniesPerRun;
       let step4TriggeredCount = 0;
 
       for (let i = 0; i < totalLeads; i++) {
@@ -369,7 +391,9 @@ export async function executeSearchRun(
             leadId,
             run.id,
             {
-              skipPaidApifyCall: step4TriggeredCount >= step4MaxCap,
+              skipPaidApifyCall:
+                !pipelineConfig.enableHarvestDecisionMakerFallback ||
+                step4TriggeredCount >= step4MaxCap,
               capLimit: step4MaxCap,
             }
           );

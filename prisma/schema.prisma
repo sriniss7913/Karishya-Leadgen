@@ -74,6 +74,7 @@ model SearchRun {
   targetRoles           String[]
   locations             String[]
   portals               String[]
+  companySizeTiers      String[]        @default(["MICRO", "SMALL", "MEDIUM", "MID_LARGE"]) @map("company_size_tiers")
   excludeConsultancies  Boolean         @default(true)
   jobsPerPortal         Int             @default(25)
   queryHash             String
@@ -274,12 +275,16 @@ model AppSettings {
 }
 
 model PipelineConfig {
-  id                   String   @id @default("global")
-  targetLeadsPerRun    Int      @default(40) @map("target_leads_per_run")
-  targetLeadsPerPortal Int      @default(10) @map("target_leads_per_portal")
-  perActorRawLimit     Json     @default("{\"linkedin\":30,\"naukri\":30,\"indeed\":30,\"shine\":30,\"linkedinProfileEnricher\":10}") @map("per_actor_raw_limit")
-  updatedBy            String?  @map("updated_by")
-  updatedAt            DateTime @updatedAt @map("updated_at")
+  id                                 String   @id @default("global")
+  targetLeadsPerRun                  Int      @default(40) @map("target_leads_per_run")
+  targetLeadsPerPortal               Int      @default(10) @map("target_leads_per_portal")
+  perActorRawLimit                   Json     @default("{\"linkedin\":30,\"naukri\":30,\"indeed\":30,\"shine\":30}") @map("per_actor_raw_limit")
+  enableGoogleMapsPhoneFallback      Boolean  @default(true) @map("enable_google_maps_phone_fallback")
+  googleMapsMaxLookupsPerRun         Int      @default(15) @map("google_maps_max_lookups_per_run")
+  enableHarvestDecisionMakerFallback Boolean  @default(true) @map("enable_harvest_decision_maker_fallback")
+  harvestMaxCompaniesPerRun          Int      @default(10) @map("harvest_max_companies_per_run")
+  updatedBy                          String?  @map("updated_by")
+  updatedAt                          DateTime @updatedAt @map("updated_at")
 }
 
 model OutreachLog {

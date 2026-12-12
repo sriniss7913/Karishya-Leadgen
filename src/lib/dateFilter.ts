@@ -201,6 +201,7 @@ export function computeQueryHash(params: {
   targetRoles: string[];
   locations: string[];
   portals: string[];
+  companySizeTiers?: string[];
   excludeConsultancies: boolean;
   dateFilterType: DateFilterType;
   customStartDate?: string | null;
@@ -212,6 +213,9 @@ export function computeQueryHash(params: {
     roles: [...params.targetRoles].map((s) => s.toLowerCase().trim()).sort(),
     locations: [...params.locations].map((s) => s.toLowerCase().trim()).sort(),
     portals: [...params.portals].map((s) => s.toLowerCase().trim()).sort(),
+    companySizeTiers: [...(params.companySizeTiers ?? ["MICRO", "SMALL", "MEDIUM", "MID_LARGE"])]
+      .map((s) => s.toUpperCase().trim())
+      .sort(),
     excludeConsultancies: params.excludeConsultancies,
     dateFilterType: params.dateFilterType,
     customStartDate: params.customStartDate ?? null,

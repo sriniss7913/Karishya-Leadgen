@@ -12,10 +12,10 @@ import {
   type PortalQueryPlan,
 } from "@/config/domainRoleExpansions";
 import {
-  isKnownLargeEnterprise,
   isValidDirectLinkedInProfileUrl,
   normalizeIndianPhone,
 } from "@/lib/normalize";
+import { isCompanyAllowedBySizeTiers } from "@/lib/companySizeTiers";
 import {
   DEFAULT_PIPELINE_CONFIG,
   type PerActorRawLimitMap,
@@ -111,6 +111,7 @@ export interface ApifyExtractionParams {
   searchRunId?: string;
   excludeRoles?: string[];
   roundNumber?: number;
+  companySizeTiers?: string[];
   perActorRawLimit?: PerActorRawLimitMap;
   signal?: AbortSignal;
 }
@@ -988,21 +989,23 @@ export async function extractJobsViaApify(
           if (!mapped) continue;
           validSchemaCount += 1;
 
-          const enterpriseCheck = isKnownLargeEnterprise(
-            mapped.companyName,
-            mapped.rawEmployeeCount ?? mapped.rawCompanySize
-          );
-          if (enterpriseCheck.rejected) {
+          const sizeCheck = isCompanyAllowedBySizeTiers({
+            companyName: mapped.companyName,
+            employeeCount: mapped.rawEmployeeCount,
+            companySizeLabel: mapped.rawCompanySize,
+            tiers: params.companySizeTiers,
+          });
+          if (!sizeCheck.allowed) {
             await appendRunLog(params.searchRunId, {
               level: "INFO",
               source: "FILTER",
-              message: `[FILTER] Dropped ${mapped.companyName} (${
-                enterpriseCheck.reason || "Enterprise > 3,000 employees"
+              message: `[SIZE-FILTER] Dropped ${mapped.companyName} (${
+                sizeCheck.reason || "outside selected tiers"
               })`,
               meta: {
                 company: mapped.companyName,
                 portal,
-                employeeCount: enterpriseCheck.employeeCount,
+                employeeCount: sizeCheck.employeeCount,
               },
             });
             continue;

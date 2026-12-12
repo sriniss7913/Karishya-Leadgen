@@ -36,6 +36,12 @@ import {
   DEFAULT_INDUSTRY_DOMAIN,
 } from "@/lib/industryDomains";
 import {
+  COMPANY_SIZE_TIER_SPECS,
+  DEFAULT_COMPANY_SIZE_TIERS,
+  formatCompanySizeTierSummary,
+  type CompanySizeTier,
+} from "@/lib/companySizeTiers";
+import {
   PORTAL_OPTIONS,
   cn,
   formatInrFromUsd,
@@ -118,6 +124,9 @@ export function DiscoveryPanel({
     "Naukri",
     "Shine",
   ]);
+  const [companySizeTiers, setCompanySizeTiers] = useState<CompanySizeTier[]>(
+    DEFAULT_COMPANY_SIZE_TIERS
+  );
   const [excludeConsultancies, setExcludeConsultancies] = useState(true);
   const [dateFilterType, setDateFilterType] =
     useState<DateFilterType>("PAST_7D");
@@ -144,6 +153,16 @@ export function DiscoveryPanel({
     setPortals((prev) =>
       prev.includes(portal) ? prev.filter((p) => p !== portal) : [...prev, portal]
     );
+  };
+
+  const toggleCompanySizeTier = (tier: CompanySizeTier) => {
+    setCompanySizeTiers((prev) => {
+      if (prev.includes(tier)) {
+        if (prev.length === 1) return prev;
+        return prev.filter((t) => t !== tier);
+      }
+      return [...prev, tier];
+    });
   };
 
   const handleRunDiscovery = async (forceRefresh = false) => {
@@ -176,6 +195,7 @@ export function DiscoveryPanel({
           targetRoles,
           locations,
           portals,
+          companySizeTiers,
           excludeConsultancies,
           dateFilterType,
           customStartDate:
@@ -449,6 +469,51 @@ export function DiscoveryPanel({
         </div>
       </div>
 
+      {/* Company Size Selector (Search-Time) */}
+      <div className="mt-4 rounded-lg border border-slate-200 bg-white p-3 space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <label className="text-[11px] font-semibold uppercase tracking-wide text-slate-600">
+            Company Size Filter ({companySizeTiers.length} selected)
+          </label>
+          <span className="text-[11px] text-slate-500">
+            Large / Enterprise (3,000+) is unchecked by default for SME focus
+          </span>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {COMPANY_SIZE_TIER_SPECS.map((tier) => {
+            const checked = companySizeTiers.includes(tier.id);
+            return (
+              <button
+                key={tier.id}
+                type="button"
+                onClick={() => toggleCompanySizeTier(tier.id)}
+                className={cn(
+                  "inline-flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition",
+                  checked
+                    ? "border-indigo-300 bg-indigo-50 text-indigo-700"
+                    : "border-slate-200 bg-slate-50/60 text-slate-600 hover:bg-slate-100"
+                )}
+              >
+                <span
+                  className={cn(
+                    "h-3.5 w-3.5 rounded border flex items-center justify-center text-[10px]",
+                    checked
+                      ? "border-indigo-600 bg-indigo-600 text-white"
+                      : "border-slate-300 bg-white"
+                  )}
+                >
+                  {checked ? "✓" : ""}
+                </span>
+                <span>{tier.label}</span>
+                <span className="font-mono text-[10px] opacity-75">
+                  ({tier.rangeLabel})
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
       {/* Date Posted Timeframe + Fixed 100 Leads / Run INR Cap */}
       <div className="mt-4 rounded-lg border border-slate-200 bg-slate-50/80 p-3 flex flex-wrap items-end gap-4">
         <div className="space-y-1">
@@ -555,6 +620,13 @@ export function DiscoveryPanel({
                 )}
               </div>
               <div className="flex items-center gap-3 font-mono text-[11px] text-slate-600">
+                {activeRun?.companySizeTiers &&
+                  activeRun.companySizeTiers.length > 0 && (
+                    <span className="inline-flex items-center rounded-full border border-indigo-200 bg-indigo-50 px-2 py-0.5 font-sans text-[10px] font-medium text-indigo-700">
+                      Sizes:{" "}
+                      {formatCompanySizeTierSummary(activeRun.companySizeTiers)}
+                    </span>
+                  )}
                 <span className="inline-flex items-center gap-1">
                   <Clock className="h-3 w-3 text-slate-400" />
                   {formatElapsed(elapsedSec)}

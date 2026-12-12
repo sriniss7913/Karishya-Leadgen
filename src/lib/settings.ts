@@ -22,6 +22,10 @@ export interface PipelineConfigDTO {
   targetLeadsPerRun: number;
   targetLeadsPerPortal: number;
   perActorRawLimit: PerActorRawLimitMap;
+  enableGoogleMapsPhoneFallback: boolean;
+  googleMapsMaxLookupsPerRun: number;
+  enableHarvestDecisionMakerFallback: boolean;
+  harvestMaxCompaniesPerRun: number;
   updatedBy: string | null;
   updatedAt: string | null;
 }
@@ -36,6 +40,10 @@ export const DEFAULT_PIPELINE_CONFIG: PipelineConfigDTO = {
     shine: 30,
     linkedinProfileEnricher: 10,
   },
+  enableGoogleMapsPhoneFallback: true,
+  googleMapsMaxLookupsPerRun: 15,
+  enableHarvestDecisionMakerFallback: true,
+  harvestMaxCompaniesPerRun: 10,
   updatedBy: null,
   updatedAt: null,
 };
@@ -102,6 +110,24 @@ export async function getPipelineConfig(): Promise<PipelineConfigDTO> {
         DEFAULT_PIPELINE_CONFIG.targetLeadsPerPortal
       ),
       perActorRawLimit: normalizePerActorLimit(row.perActorRawLimit),
+      enableGoogleMapsPhoneFallback:
+        typeof row.enableGoogleMapsPhoneFallback === "boolean"
+          ? row.enableGoogleMapsPhoneFallback
+          : DEFAULT_PIPELINE_CONFIG.enableGoogleMapsPhoneFallback,
+      googleMapsMaxLookupsPerRun: clampPositiveInt(
+        row.googleMapsMaxLookupsPerRun,
+        DEFAULT_PIPELINE_CONFIG.googleMapsMaxLookupsPerRun,
+        100
+      ),
+      enableHarvestDecisionMakerFallback:
+        typeof row.enableHarvestDecisionMakerFallback === "boolean"
+          ? row.enableHarvestDecisionMakerFallback
+          : DEFAULT_PIPELINE_CONFIG.enableHarvestDecisionMakerFallback,
+      harvestMaxCompaniesPerRun: clampPositiveInt(
+        row.harvestMaxCompaniesPerRun,
+        DEFAULT_PIPELINE_CONFIG.harvestMaxCompaniesPerRun,
+        100
+      ),
       updatedBy: row.updatedBy ?? null,
       updatedAt: row.updatedAt ? row.updatedAt.toISOString() : null,
     };
@@ -118,6 +144,10 @@ export async function updatePipelineConfig(
     targetLeadsPerRun?: unknown;
     targetLeadsPerPortal?: unknown;
     perActorRawLimit?: Partial<PerActorRawLimitMap>;
+    enableGoogleMapsPhoneFallback?: unknown;
+    googleMapsMaxLookupsPerRun?: unknown;
+    enableHarvestDecisionMakerFallback?: unknown;
+    harvestMaxCompaniesPerRun?: unknown;
   },
   adminEmail: string
 ): Promise<PipelineConfigDTO> {
@@ -134,6 +164,24 @@ export async function updatePipelineConfig(
     ...current.perActorRawLimit,
     ...(input.perActorRawLimit ?? {}),
   });
+  const nextEnableMaps =
+    typeof input.enableGoogleMapsPhoneFallback === "boolean"
+      ? input.enableGoogleMapsPhoneFallback
+      : current.enableGoogleMapsPhoneFallback;
+  const nextMapsMax = clampPositiveInt(
+    input.googleMapsMaxLookupsPerRun,
+    current.googleMapsMaxLookupsPerRun,
+    100
+  );
+  const nextEnableHarvest =
+    typeof input.enableHarvestDecisionMakerFallback === "boolean"
+      ? input.enableHarvestDecisionMakerFallback
+      : current.enableHarvestDecisionMakerFallback;
+  const nextHarvestMax = clampPositiveInt(
+    input.harvestMaxCompaniesPerRun,
+    current.harvestMaxCompaniesPerRun,
+    100
+  );
 
   const saved = await prisma.pipelineConfig.upsert({
     where: { id: GLOBAL_SETTINGS_ID },
@@ -141,6 +189,10 @@ export async function updatePipelineConfig(
       targetLeadsPerRun: nextTargetLeadsPerRun,
       targetLeadsPerPortal: nextTargetLeadsPerPortal,
       perActorRawLimit: nextActorLimits as unknown as Prisma.InputJsonValue,
+      enableGoogleMapsPhoneFallback: nextEnableMaps,
+      googleMapsMaxLookupsPerRun: nextMapsMax,
+      enableHarvestDecisionMakerFallback: nextEnableHarvest,
+      harvestMaxCompaniesPerRun: nextHarvestMax,
       updatedBy: adminEmail,
     },
     create: {
@@ -148,6 +200,10 @@ export async function updatePipelineConfig(
       targetLeadsPerRun: nextTargetLeadsPerRun,
       targetLeadsPerPortal: nextTargetLeadsPerPortal,
       perActorRawLimit: nextActorLimits as unknown as Prisma.InputJsonValue,
+      enableGoogleMapsPhoneFallback: nextEnableMaps,
+      googleMapsMaxLookupsPerRun: nextMapsMax,
+      enableHarvestDecisionMakerFallback: nextEnableHarvest,
+      harvestMaxCompaniesPerRun: nextHarvestMax,
       updatedBy: adminEmail,
     },
   });
@@ -156,6 +212,10 @@ export async function updatePipelineConfig(
     targetLeadsPerRun: saved.targetLeadsPerRun,
     targetLeadsPerPortal: saved.targetLeadsPerPortal,
     perActorRawLimit: normalizePerActorLimit(saved.perActorRawLimit),
+    enableGoogleMapsPhoneFallback: saved.enableGoogleMapsPhoneFallback,
+    googleMapsMaxLookupsPerRun: saved.googleMapsMaxLookupsPerRun,
+    enableHarvestDecisionMakerFallback: saved.enableHarvestDecisionMakerFallback,
+    harvestMaxCompaniesPerRun: saved.harvestMaxCompaniesPerRun,
     updatedBy: saved.updatedBy,
     updatedAt: saved.updatedAt.toISOString(),
   };

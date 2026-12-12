@@ -3,12 +3,11 @@ import { prisma } from "@/lib/prisma";
 import {
   calculateLeadScore,
   hasUrgencySignal,
-  isKnownLargeEnterprise,
   isLikelyConsultancy,
   isValidDirectLinkedInProfileUrl,
   normalizeCompanyName,
-  parseEmployeeCountAndLabel,
 } from "@/lib/normalize";
+import { isCompanyAllowedBySizeTiers } from "@/lib/companySizeTiers";
 import {
   CANONICAL_INDUSTRY_DOMAINS,
   resolveCanonicalDomain,
@@ -108,6 +107,7 @@ export async function qualifyAndPersistJobs(params: {
   jobs: ApifyJobItem[];
   excludeConsultancies: boolean;
   industryDomain?: string;
+  companySizeTiers?: string[];
   model?: string;
   searchRunId?: string;
   triggeredByUserId?: string | null;
@@ -467,35 +467,39 @@ ${JSON.stringify(summaryPayload, null, 2)}`;
       continue;
     }
 
-    const enterpriseCheck = isKnownLargeEnterprise(
-      group.displayCompanyName,
-      aiInfo?.employeeCount ??
-        aiInfo?.companySize ??
+    const sizeCheck = isCompanyAllowedBySizeTiers({
+      companyName: group.displayCompanyName,
+      employeeCount:
+        aiInfo?.employeeCount ??
         group.rawEmployeeCount ??
+        existing?.employeeCount,
+      companySizeLabel:
+        aiInfo?.companySize ??
         group.rawCompanySize ??
-        existing?.companySize
-    );
-    if (enterpriseCheck.rejected) {
+        existing?.companySizeLabel ??
+        existing?.companySize,
+      tiers: params.companySizeTiers,
+    });
+    if (!sizeCheck.allowed) {
       await appendRunLog(params.searchRunId, {
         level: "INFO",
         source: "FILTER",
-        message: `[FILTER] Dropped ${group.displayCompanyName} (Enterprise > 3,000 employees)`,
+        message: `[SIZE-FILTER] Dropped ${group.displayCompanyName} (${
+          sizeCheck.reason || "outside selected tiers"
+        })`,
         meta: {
           company: group.displayCompanyName,
-          employeeCount: enterpriseCheck.employeeCount,
-          reason: enterpriseCheck.reason,
+          employeeCount: sizeCheck.employeeCount,
+          reason: sizeCheck.reason,
         },
       });
       continue;
     }
 
-    const parsedSize = parseEmployeeCountAndLabel(
-      aiInfo?.employeeCount ??
-        aiInfo?.companySize ??
-        group.rawEmployeeCount ??
-        group.rawCompanySize ??
-        existing?.companySize
-    );
+    const parsedSize = {
+      employeeCount: sizeCheck.employeeCount,
+      companySizeLabel: sizeCheck.companySizeLabel,
+    };
 
     directCompaniesCount += 1;
 

@@ -8,6 +8,7 @@ import { getConfiguredGeminiModel, getPipelineConfig } from "@/lib/settings";
 import { recordActivityLog, recordAppLog } from "@/lib/telemetry";
 import { PORTAL_OPTIONS } from "@/lib/utils";
 import { resolveCanonicalDomain } from "@/lib/industryDomains";
+import { normalizeCompanySizeTiers } from "@/lib/companySizeTiers";
 import { enforceApiQuota, quotaErrorResponse } from "@/lib/quota";
 import {
   GENERIC_STAGE_LABELS,
@@ -22,6 +23,7 @@ interface RunDiscoveryBody {
   locations?: string[];
   portals?: string[];
   platforms?: string[];
+  companySizeTiers?: string[];
   excludeConsultancies?: boolean;
   dateFilterType?: DateFilterType;
   postedWithin?: string;
@@ -99,6 +101,8 @@ export async function POST(req: NextRequest) {
     )
   );
 
+  const companySizeTiers = normalizeCompanySizeTiers(body.companySizeTiers);
+
   const excludeConsultancies =
     body.excludeConsultancies !== undefined
       ? Boolean(body.excludeConsultancies)
@@ -141,6 +145,7 @@ export async function POST(req: NextRequest) {
     targetRoles,
     locations,
     portals,
+    companySizeTiers,
     excludeConsultancies,
     dateFilterType,
     customStartDate: body.customStartDate ?? null,
@@ -189,6 +194,7 @@ export async function POST(req: NextRequest) {
         targetRoles,
         locations,
         portals,
+        companySizeTiers,
         excludeConsultancies,
         jobsPerPortal,
         queryHash,

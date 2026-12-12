@@ -46,6 +46,10 @@ export async function PATCH(req: NextRequest) {
         targetLeadsPerRun?: number;
         targetLeadsPerPortal?: number;
         perActorRawLimit?: Partial<PerActorRawLimitMap>;
+        enableGoogleMapsPhoneFallback?: boolean;
+        googleMapsMaxLookupsPerRun?: number;
+        enableHarvestDecisionMakerFallback?: boolean;
+        harvestMaxCompaniesPerRun?: number;
       };
     };
     try {

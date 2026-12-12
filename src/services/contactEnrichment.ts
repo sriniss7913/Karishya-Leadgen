@@ -8,6 +8,7 @@ import {
   hasUrgencySignal,
   isAllowedSeniorDecisionMaker,
   isValidDirectLinkedInProfileUrl,
+  normalizeCompanyName,
   normalizeIndianPhone,
 } from "@/lib/normalize";
 
@@ -17,8 +18,13 @@ import { recordApiUsage, recordAppLog } from "@/lib/telemetry";
 import { groundCompanyContactsWithGemini } from "@/services/geminiService";
 import { appendRunLog } from "@/services/runLogger";
 
-const APIFY_PROFILE_ACTOR =
-  process.env.APIFY_PROFILE_ACTOR?.trim() || "dev_fusion/linkedin-profile-scraper";
+const APIFY_HARVEST_EMPLOYEES_ACTOR =
+  process.env.APIFY_HARVEST_EMPLOYEES_ACTOR?.trim() ||
+  "harvestapi/linkedin-company-employees";
+
+const APIFY_GOOGLE_MAPS_ACTOR =
+  process.env.APIFY_GOOGLE_MAPS_ACTOR?.trim() ||
+  "compass/crawler-google-places";
 
 const VERIFIED_EMAIL_STATUSES = new Set([
   "apify_verified",
@@ -413,8 +419,16 @@ function extractProfileContactFields(raw: Record<string, unknown>): {
     [pick("firstName"), pick("lastName")].filter(Boolean).join(" ").trim() ||
     null;
 
-  const designation = pick("headline", "jobTitle", "title", "occupation");
-  const linkedinUrl = pick("linkedinUrl", "profileUrl", "url", "inputUrl");
+  let designation = pick("jobTitle", "position", "title", "headline", "occupation");
+  if (!designation && Array.isArray(raw.currentPosition)) {
+    const pos = raw.currentPosition[0] as Record<string, unknown> | undefined;
+    if (pos && typeof pos.position === "string" && pos.position.trim()) {
+      designation = pos.position.trim();
+    } else if (pos && typeof pos.title === "string" && pos.title.trim()) {
+      designation = pos.title.trim();
+    }
+  }
+  const linkedinUrl = pick("linkedinUrl", "profileUrl", "url", "publicIdentifier");
 
   return {
     fullName,
@@ -715,13 +729,15 @@ export async function runTier1ContactDiscovery(
     if (!geminiRes.skipped) {
       if (
         (geminiRes.website && !lead.website) ||
-        (geminiRes.domain && !lead.domain)
+        (geminiRes.domain && !lead.domain) ||
+        (geminiRes.companyLinkedinUrl && !lead.linkedinUrl)
       ) {
         await prisma.companyLead.update({
           where: { id: lead.id },
           data: {
             website: lead.website || geminiRes.website,
             domain: lead.domain || geminiRes.domain,
+            linkedinUrl: lead.linkedinUrl || geminiRes.companyLinkedinUrl,
           },
         });
         discoveredNewDomainOrName = Boolean(geminiRes.domain && !lead.domain);
@@ -848,10 +864,312 @@ export async function runTier1ContactDiscovery(
   return { decisionMakersUpdated, leadScore };
 }
 
+function normalizeCompanyLinkedinUrl(rawUrl?: string | null): string | null {
+  if (!rawUrl || typeof rawUrl !== "string") return null;
+  const cleaned = rawUrl.trim().split("?")[0].split("#")[0].replace(/\/+$/, "");
+  const normalized = cleaned.replace(/^http:\/\//i, "https://");
+  const match = normalized.match(
+    /^https:\/\/(?:(?:www|in)\.)?linkedin\.com\/company\/([a-zA-Z0-9_%-]+)$/i
+  );
+  if (!match) return null;
+  return `https://www.linkedin.com/company/${match[1]}`;
+}
+
+function extractRootDomain(urlOrDomain?: string | null): string | null {
+  if (!urlOrDomain || typeof urlOrDomain !== "string") return null;
+  try {
+    const parsed = new URL(
+      urlOrDomain.startsWith("http") ? urlOrDomain.trim() : `https://${urlOrDomain.trim()}`
+    );
+    const host = parsed.hostname.replace(/^www\./i, "").toLowerCase();
+    const parts = host.split(".").filter(Boolean);
+    if (parts.length >= 2) {
+      return parts.slice(-2).join(".");
+    }
+    return host || null;
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Stage 3 — Automatic Tier 2 Paid Apify Profile Enrichment:
- * - If lead already has verified direct email or phoneOrWhatsapp -> marks SUCCEEDED and skips paid call.
- * - Otherwise runs APIFY_PROFILE_ACTOR ($0.10 cap/lead) against discovered HR/Founder LinkedIn URLs.
+ * Gated Google Maps (`compass/crawler-google-places`) phone enrichment fallback:
+ * Runs ONLY for qualified leads still lacking a valid Indian phone number after
+ * Portal Extraction + Website/MX Crawl + Gemini Search, capped at `maxLookups`.
+ * Paid add-ons (reviews, images, competitors, contact scraping) are disabled.
+ */
+export async function runGoogleMapsPhoneFallbackBatch(params: {
+  companyLeadIds: string[];
+  searchRunId?: string;
+  maxLookups: number;
+  signal?: AbortSignal;
+}): Promise<{
+  checkedCount: number;
+  phonesUpdated: number;
+  skippedReason?: string;
+}> {
+  if (params.companyLeadIds.length === 0 || params.maxLookups <= 0) {
+    return { checkedCount: 0, phonesUpdated: 0 };
+  }
+
+  const apifyToken = process.env.APIFY_API_TOKEN?.trim();
+  if (!apifyToken) {
+    await appendRunLog(params.searchRunId, {
+      level: "WARN",
+      source: "APIFY",
+      message: `[MAPS-FALLBACK] Skipped ${APIFY_GOOGLE_MAPS_ACTOR} — APIFY_API_TOKEN not configured.`,
+    });
+    return {
+      checkedCount: 0,
+      phonesUpdated: 0,
+      skippedReason: "APIFY_API_TOKEN not configured",
+    };
+  }
+
+  const leads = await prisma.companyLead.findMany({
+    where: {
+      id: { in: params.companyLeadIds },
+      deletedAt: null,
+    },
+    include: {
+      jobSignals: { orderBy: { discoveredAt: "desc" } },
+      decisionMakers: { orderBy: { createdAt: "asc" } },
+    },
+  });
+
+  const candidates = leads
+    .filter((lead) => {
+      const hasValidPhone = lead.decisionMakers.some((d) =>
+        Boolean(normalizeIndianPhone(d.phoneOrWhatsapp))
+      );
+      return !hasValidPhone;
+    })
+    .slice(0, params.maxLookups)
+    .map((lead) => {
+      const rawLoc = lead.jobSignals[0]?.location?.trim() || "India";
+      const city = rawLoc.split(",")[0]?.trim() || "India";
+      return {
+        lead,
+        city,
+        searchString: `${lead.companyName} ${city}`.trim(),
+        leadRootDomain: extractRootDomain(lead.domain || lead.website),
+        normalizedCompany: normalizeCompanyName(lead.companyName),
+      };
+    });
+
+  if (candidates.length === 0) {
+    await appendRunLog(params.searchRunId, {
+      level: "SUCCESS",
+      source: "APIFY",
+      message: `[MAPS-FALLBACK] Skipped ${APIFY_GOOGLE_MAPS_ACTOR} — all ${leads.length} qualified lead(s) already have a valid Indian phone number.`,
+    });
+    return { checkedCount: 0, phonesUpdated: 0 };
+  }
+
+  const client = new ApifyClient({ token: apifyToken });
+  const startedAt = Date.now();
+  let phonesUpdated = 0;
+
+  try {
+    if (params.signal?.aborted) {
+      return { checkedCount: 0, phonesUpdated: 0 };
+    }
+
+    await appendRunLog(params.searchRunId, {
+      level: "INFO",
+      source: "APIFY",
+      message: `[MAPS-FALLBACK] Querying ${APIFY_GOOGLE_MAPS_ACTOR} for ${candidates.length} lead(s) missing valid Indian phone numbers (cap=${params.maxLookups}).`,
+      meta: {
+        actor: APIFY_GOOGLE_MAPS_ACTOR,
+        queries: candidates.map((c) => c.searchString),
+      },
+    });
+
+    const run = await client.actor(APIFY_GOOGLE_MAPS_ACTOR).call(
+      {
+        searchStringsArray: candidates.map((c) => c.searchString),
+        maxCrawledPlacesPerSearch: 1,
+        language: "en",
+        skipClosedPlaces: true,
+        maxReviews: 0,
+        maxImages: 0,
+        maxCompetitorsToAnalyze: 0,
+      },
+      { maxTotalChargeUsd: 0.25, timeout: 120, waitSecs: 130, log: null }
+    );
+
+    const costUsd =
+      typeof (run as { usageTotalUsd?: unknown })?.usageTotalUsd === "number"
+        ? (run as { usageTotalUsd: number }).usageTotalUsd
+        : 0;
+
+    let itemCount = 0;
+    if (run?.defaultDatasetId) {
+      const { items } = await client
+        .dataset(run.defaultDatasetId)
+        .listItems({ limit: candidates.length * 2 });
+      itemCount = items.length;
+
+      for (const rawItem of items) {
+        const place = rawItem as Record<string, unknown>;
+        const rawPhone =
+          typeof place.phoneUnformatted === "string"
+            ? place.phoneUnformatted
+            : typeof place.phone === "string"
+            ? place.phone
+            : "";
+        const validPhone = normalizeIndianPhone(rawPhone);
+        if (!validPhone) continue;
+
+        const placeTitle =
+          typeof place.title === "string" ? place.title.trim() : "";
+        const placeWebsite =
+          typeof place.website === "string" ? place.website.trim() : "";
+        const placeSearchStr =
+          typeof place.searchString === "string"
+            ? place.searchString.trim().toLowerCase()
+            : "";
+        const placeAddress =
+          typeof place.address === "string" ? place.address.toLowerCase() : "";
+        const placeCity =
+          typeof place.city === "string" ? place.city.toLowerCase() : "";
+        const placeRootDomain = extractRootDomain(placeWebsite);
+
+        // Match place back to candidate
+        const matchedCandidate = candidates.find((c) => {
+          if (placeSearchStr && placeSearchStr === c.searchString.toLowerCase()) {
+            return true;
+          }
+          if (c.leadRootDomain && placeRootDomain) {
+            return c.leadRootDomain === placeRootDomain;
+          }
+          const normTitle = normalizeCompanyName(placeTitle);
+          return (
+            Boolean(normTitle) &&
+            (normTitle === c.normalizedCompany ||
+              normTitle.includes(c.normalizedCompany) ||
+              c.normalizedCompany.includes(normTitle))
+          );
+        });
+
+        if (!matchedCandidate) continue;
+
+        // Domain-match OR title + city match verification
+        const domainMatches = Boolean(
+          matchedCandidate.leadRootDomain &&
+            placeRootDomain &&
+            matchedCandidate.leadRootDomain === placeRootDomain
+        );
+        const normPlaceTitle = normalizeCompanyName(placeTitle);
+        const titleMatches = Boolean(
+          normPlaceTitle &&
+            (normPlaceTitle === matchedCandidate.normalizedCompany ||
+              normPlaceTitle.includes(matchedCandidate.normalizedCompany) ||
+              matchedCandidate.normalizedCompany.includes(normPlaceTitle))
+        );
+        const cityLower = matchedCandidate.city.toLowerCase();
+        const cityMatches =
+          cityLower === "india" ||
+          placeAddress.includes(cityLower) ||
+          placeCity.includes(cityLower);
+
+        if (!domainMatches && !(titleMatches && cityMatches && !matchedCandidate.leadRootDomain)) {
+          continue;
+        }
+
+        const existingDm = matchedCandidate.lead.decisionMakers[0];
+        if (existingDm) {
+          if (!existingDm.phoneOrWhatsapp) {
+            await prisma.decisionMaker.update({
+              where: { id: existingDm.id },
+              data: {
+                phoneOrWhatsapp: validPhone.formatted,
+                phoneSource: "GOOGLE_MAPS",
+                phoneRevealStatus: PhoneRevealStatus.REVEALED,
+              },
+            });
+            phonesUpdated += 1;
+          }
+        } else {
+          await prisma.decisionMaker.create({
+            data: {
+              companyLeadId: matchedCandidate.lead.id,
+              fullName: `${matchedCandidate.lead.companyName} Office`,
+              designation: "Head of HR",
+              phoneOrWhatsapp: validPhone.formatted,
+              phoneSource: "GOOGLE_MAPS",
+              phoneRevealStatus: PhoneRevealStatus.REVEALED,
+              confidenceNote: `Google Maps (${placeTitle || matchedCandidate.city})`,
+            },
+          });
+          phonesUpdated += 1;
+        }
+
+        if (placeWebsite && !matchedCandidate.lead.website) {
+          await prisma.companyLead.update({
+            where: { id: matchedCandidate.lead.id },
+            data: {
+              website: placeWebsite,
+              domain: matchedCandidate.lead.domain || placeRootDomain,
+            },
+          });
+        }
+
+        await recalculateCompanyLeadScore(matchedCandidate.lead.id);
+      }
+    }
+
+    await recordApiUsage({
+      provider: "apify",
+      operation: "maps:phone_fallback",
+      modelOrActor: APIFY_GOOGLE_MAPS_ACTOR,
+      status: "SUCCESS",
+      costUsd,
+      unitsCount: itemCount,
+      durationMs: Date.now() - startedAt,
+      searchRunId: params.searchRunId,
+    });
+
+    await appendRunLog(params.searchRunId, {
+      level: phonesUpdated > 0 ? "SUCCESS" : "INFO",
+      source: "APIFY",
+      message: `[MAPS-FALLBACK] ${APIFY_GOOGLE_MAPS_ACTOR} checked ${candidates.length} lead(s) -> updated ${phonesUpdated} valid Indian phone number(s) (${formatInrFromUsd(costUsd)}).`,
+      meta: {
+        actor: APIFY_GOOGLE_MAPS_ACTOR,
+        apifyRunId: run?.id,
+        checkedCount: candidates.length,
+        itemCount,
+        phonesUpdated,
+        costInr: formatInrFromUsd(costUsd),
+      },
+    });
+
+    return { checkedCount: candidates.length, phonesUpdated };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    await recordApiUsage({
+      provider: "apify",
+      operation: "maps:phone_fallback",
+      modelOrActor: APIFY_GOOGLE_MAPS_ACTOR,
+      status: "ERROR",
+      durationMs: Date.now() - startedAt,
+      errorMessage: msg,
+      searchRunId: params.searchRunId,
+    });
+    await appendRunLog(params.searchRunId, {
+      level: "WARN",
+      source: "APIFY",
+      message: `[MAPS-FALLBACK] ${APIFY_GOOGLE_MAPS_ACTOR} failed: ${msg}`,
+      meta: { actor: APIFY_GOOGLE_MAPS_ACTOR, error: msg },
+    });
+    return { checkedCount: candidates.length, phonesUpdated: 0 };
+  }
+}
+
+/**
+ * Stage 3 — Targeted Decision-Maker Lookup (`harvestapi/linkedin-company-employees`, No Cookies):
+ * - Runs ONLY if lead has no verified senior decision-maker (CEO, Founder, Owner, Head of Recruitment/HR)
+ *   AND has a valid LinkedIn company URL (`https://www.linkedin.com/company/<slug>`).
  * - Never fails the parent job on empty results or actor errors; sets FAILED_OR_EMPTY cleanly.
  */
 export async function runTier2ApifyProfileEnrichment(
@@ -871,13 +1189,20 @@ export async function runTier2ApifyProfileEnrichment(
     throw new Error(`CompanyLead not found: ${companyLeadId}`);
   }
 
-  // Check if Tier 1 already provided a verified direct email or phone/WhatsApp
-  if (hasVerifiedDirectContact(lead.decisionMakers)) {
+  const hasVerifiedSeniorDm = lead.decisionMakers.some(
+    (d) =>
+      isAllowedSeniorDecisionMaker(d.designation) &&
+      (Boolean(isValidDirectLinkedInProfileUrl(d.linkedinProfileUrl)) ||
+        Boolean(d.email?.trim()))
+  );
+
+  // Skip HarvestAPI if senior decision-maker is already verified or direct contact exists
+  if (hasVerifiedSeniorDm || hasVerifiedDirectContact(lead.decisionMakers)) {
     await appendRunLog(searchRunId, {
       level: "SUCCESS",
       source: "APIFY",
-      message: `Skipped ${APIFY_PROFILE_ACTOR} for ${lead.companyName} — verified email/phone already found via Website/Gemini (saved ${formatInrFromUsd(0.01)}+).`,
-      meta: { company: lead.companyName, actor: APIFY_PROFILE_ACTOR },
+      message: `[HARVEST-DM] Skipped ${APIFY_HARVEST_EMPLOYEES_ACTOR} for ${lead.companyName} — senior decision-maker / direct contact already verified.`,
+      meta: { company: lead.companyName, actor: APIFY_HARVEST_EMPLOYEES_ACTOR },
     });
     await prisma.companyLead.update({
       where: { id: lead.id },
@@ -892,22 +1217,13 @@ export async function runTier2ApifyProfileEnrichment(
       companyName: lead.companyName,
       status: ApifyDeepScanStatus.SUCCEEDED,
       skippedTier2: true,
-      hasDirectContact: true,
+      hasDirectContact: hasVerifiedDirectContact(lead.decisionMakers),
       decisionMakersUpdated: 0,
       leadScore,
     };
   }
 
-  const linkedinUrls = Array.from(
-    new Set([
-      ...lead.decisionMakers
-        .map((d) => isValidDirectLinkedInProfileUrl(d.linkedinProfileUrl))
-        .filter((u): u is string => Boolean(u)),
-      ...lead.jobSignals
-        .map((j) => isValidDirectLinkedInProfileUrl(j.jobPosterProfileUrl))
-        .filter((u): u is string => Boolean(u)),
-    ])
-  ).slice(0, 2);
+  const companyLinkedinUrl = normalizeCompanyLinkedinUrl(lead.linkedinUrl);
 
   const apifyToken = process.env.APIFY_API_TOKEN?.trim();
   if (!apifyToken) {
@@ -915,8 +1231,8 @@ export async function runTier2ApifyProfileEnrichment(
     await appendRunLog(searchRunId, {
       level: "WARN",
       source: "APIFY",
-      message: `Skipped ${APIFY_PROFILE_ACTOR} for ${lead.companyName} — APIFY_API_TOKEN is not configured.`,
-      meta: { company: lead.companyName, actor: APIFY_PROFILE_ACTOR },
+      message: `[HARVEST-DM] Skipped ${APIFY_HARVEST_EMPLOYEES_ACTOR} for ${lead.companyName} — APIFY_API_TOKEN is not configured.`,
+      meta: { company: lead.companyName, actor: APIFY_HARVEST_EMPLOYEES_ACTOR },
     });
     await prisma.companyLead.update({
       where: { id: lead.id },
@@ -938,14 +1254,14 @@ export async function runTier2ApifyProfileEnrichment(
     };
   }
 
-  if (linkedinUrls.length === 0) {
+  if (!companyLinkedinUrl) {
     const reason =
-      "No HR or Founder LinkedIn profile URLs found in Tier 1 discovery.";
+      "No LinkedIn company URL (linkedin.com/company/...) available for senior decision-maker lookup.";
     await appendRunLog(searchRunId, {
       level: "WARN",
       source: "APIFY",
-      message: `Skipped ${APIFY_PROFILE_ACTOR} for ${lead.companyName} — no HR/Founder LinkedIn URL available.`,
-      meta: { company: lead.companyName, actor: APIFY_PROFILE_ACTOR },
+      message: `[HARVEST-DM] Skipped ${APIFY_HARVEST_EMPLOYEES_ACTOR} for ${lead.companyName} — no LinkedIn company URL available.`,
+      meta: { company: lead.companyName, actor: APIFY_HARVEST_EMPLOYEES_ACTOR },
     });
     await prisma.companyLead.update({
       where: { id: lead.id },
@@ -969,16 +1285,16 @@ export async function runTier2ApifyProfileEnrichment(
   }
 
   if (options?.skipPaidApifyCall) {
-    const reason = `Skipped ${APIFY_PROFILE_ACTOR} — reached per-run cap (${
+    const reason = `Skipped ${APIFY_HARVEST_EMPLOYEES_ACTOR} — reached per-run cap (${
       options.capLimit ?? 10
-    }). Use manual Retry in drawer if needed.`;
+    }).`;
     await appendRunLog(searchRunId, {
       level: "WARN",
       source: "APIFY",
-      message: `${lead.companyName}: ${reason}`,
+      message: `[HARVEST-DM] ${lead.companyName}: ${reason}`,
       meta: {
         company: lead.companyName,
-        actor: APIFY_PROFILE_ACTOR,
+        actor: APIFY_HARVEST_EMPLOYEES_ACTOR,
         capLimit: options.capLimit,
       },
     });
@@ -1003,6 +1319,11 @@ export async function runTier2ApifyProfileEnrichment(
     };
   }
 
+  const hasAnyEmail = lead.decisionMakers.some((d) => Boolean(d.email?.trim()));
+  const profileScraperMode = hasAnyEmail
+    ? "Short ($4 per 1k)"
+    : "Full + email search ($12 per 1k)";
+
   const client = new ApifyClient({ token: apifyToken });
   const startedAt = Date.now();
   let decisionMakersUpdated = 0;
@@ -1011,18 +1332,35 @@ export async function runTier2ApifyProfileEnrichment(
     await appendRunLog(searchRunId, {
       level: "INFO",
       source: "APIFY",
-      message: `Triggered ${APIFY_PROFILE_ACTOR} for ${lead.companyName} (${linkedinUrls.length} LinkedIn profile(s) — direct contact missing after Steps 1-3).`,
+      message: `[HARVEST-DM] Triggered ${APIFY_HARVEST_EMPLOYEES_ACTOR} for ${lead.companyName} (${companyLinkedinUrl}, mode=${profileScraperMode}).`,
       meta: {
         company: lead.companyName,
-        actor: APIFY_PROFILE_ACTOR,
-        linkedinUrls,
+        actor: APIFY_HARVEST_EMPLOYEES_ACTOR,
+        companyLinkedinUrl,
+        profileScraperMode,
       },
     });
-    const run = await client.actor(APIFY_PROFILE_ACTOR).call(
+
+    const run = await client.actor(APIFY_HARVEST_EMPLOYEES_ACTOR).call(
       {
-        profileUrls: linkedinUrls,
+        companies: [companyLinkedinUrl],
+        profileScraperMode,
+        seniorityLevelIds: ["310", "320", "300", "220"],
+        jobTitles: [
+          "CEO",
+          "Chief Executive Officer",
+          "Founder",
+          "Co-Founder",
+          "Owner",
+          "Managing Director",
+          "Head of Recruitment",
+          "Head of HR",
+          "HR Head",
+          "Head of Talent Acquisition",
+        ],
+        maxItems: 3,
       },
-      { maxTotalChargeUsd: 0.05, timeout: 60, waitSecs: 70, log: null }
+      { maxTotalChargeUsd: 0.05, timeout: 90, waitSecs: 100, log: null }
     );
 
     const costUsd =
@@ -1042,12 +1380,14 @@ export async function runTier2ApifyProfileEnrichment(
           rawItem as Record<string, unknown>
         );
         if (
-          extracted.designation &&
+          !extracted.designation ||
           !isAllowedSeniorDecisionMaker(extracted.designation)
         ) {
           continue;
         }
-        if (!extracted.email && !extracted.phoneOrWhatsapp) continue;
+        if (!extracted.linkedinUrl && !extracted.email && !extracted.phoneOrWhatsapp) {
+          continue;
+        }
 
         let validEmail: string | null = null;
         if (extracted.email) {
@@ -1060,7 +1400,9 @@ export async function runTier2ApifyProfileEnrichment(
           }
         }
 
-        if (!validEmail && !extracted.phoneOrWhatsapp) continue;
+        if (!extracted.linkedinUrl && !validEmail && !extracted.phoneOrWhatsapp) {
+          continue;
+        }
 
         const existingDm = extracted.linkedinUrl
           ? await prisma.decisionMaker.findFirst({
@@ -1079,9 +1421,7 @@ export async function runTier2ApifyProfileEnrichment(
                 fullName: { equals: extracted.fullName, mode: "insensitive" },
               },
             })
-          : await prisma.decisionMaker.findFirst({
-              where: { companyLeadId: lead.id },
-            });
+          : null;
 
         if (existingDm) {
           await prisma.decisionMaker.update({
@@ -1094,33 +1434,33 @@ export async function runTier2ApifyProfileEnrichment(
               phoneOrWhatsapp:
                 extracted.phoneOrWhatsapp || existingDm.phoneOrWhatsapp,
               phoneSource: extracted.phoneOrWhatsapp
-                ? "APIFY_LINKEDIN_ENRICHER"
+                ? "HARVEST_LINKEDIN_DM"
                 : existingDm.phoneSource,
               phoneRevealStatus: extracted.phoneOrWhatsapp
                 ? PhoneRevealStatus.REVEALED
                 : existingDm.phoneRevealStatus,
               linkedinProfileUrl:
                 extracted.linkedinUrl || existingDm.linkedinProfileUrl,
-              confidenceNote: "Apify Profile Enricher (Tier 2)",
+              confidenceNote: "HarvestAPI LinkedIn Decision-Maker (Tier 2)",
             },
           });
         } else {
           await prisma.decisionMaker.create({
             data: {
               companyLeadId: lead.id,
-              fullName: extracted.fullName || "HR Decision Maker",
-              designation: extracted.designation || "HR / Talent Acquisition",
+              fullName: extracted.fullName || "Senior Decision Maker",
+              designation: extracted.designation,
               email: validEmail,
               emailStatus: validEmail ? "apify_verified" : null,
               phoneOrWhatsapp: extracted.phoneOrWhatsapp,
               phoneSource: extracted.phoneOrWhatsapp
-                ? "APIFY_LINKEDIN_ENRICHER"
+                ? "HARVEST_LINKEDIN_DM"
                 : null,
               phoneRevealStatus: extracted.phoneOrWhatsapp
                 ? PhoneRevealStatus.REVEALED
                 : PhoneRevealStatus.NOT_REQUESTED,
               linkedinProfileUrl: extracted.linkedinUrl,
-              confidenceNote: "Apify Profile Enricher (Tier 2)",
+              confidenceNote: "HarvestAPI LinkedIn Decision-Maker (Tier 2)",
             },
           });
         }
@@ -1130,8 +1470,8 @@ export async function runTier2ApifyProfileEnrichment(
 
     await recordApiUsage({
       provider: "apify",
-      operation: "tier2:profile_enrich",
-      modelOrActor: APIFY_PROFILE_ACTOR,
+      operation: "tier2:harvest_dm",
+      modelOrActor: APIFY_HARVEST_EMPLOYEES_ACTOR,
       status: "SUCCESS",
       costUsd,
       unitsCount: itemCount,
@@ -1144,12 +1484,14 @@ export async function runTier2ApifyProfileEnrichment(
     });
     const foundDirect = hasVerifiedDirectContact(refreshedDms);
 
-    const status = foundDirect
-      ? ApifyDeepScanStatus.SUCCEEDED
-      : ApifyDeepScanStatus.FAILED_OR_EMPTY;
-    const errorMsg = foundDirect
-      ? null
-      : "Apify Profile Enricher returned no verified email or phone.";
+    const status =
+      foundDirect || decisionMakersUpdated > 0
+        ? ApifyDeepScanStatus.SUCCEEDED
+        : ApifyDeepScanStatus.FAILED_OR_EMPTY;
+    const errorMsg =
+      foundDirect || decisionMakersUpdated > 0
+        ? null
+        : "HarvestAPI LinkedIn Decision-Maker returned no verified senior profiles.";
 
     await prisma.companyLead.update({
       where: { id: lead.id },
@@ -1162,16 +1504,15 @@ export async function runTier2ApifyProfileEnrichment(
 
     const leadScore = await recalculateCompanyLeadScore(lead.id);
     await appendRunLog(searchRunId, {
-      level: foundDirect ? "SUCCESS" : "WARN",
+      level: foundDirect || decisionMakersUpdated > 0 ? "SUCCESS" : "WARN",
       source: "APIFY",
-      message: `Apify Profile Enricher finished for ${lead.companyName}: ${
-        foundDirect ? "verified contact extracted" : "no email/phone returned"
-      } (runId=${run?.id || "n/a"}, ${itemCount} item(s), ${formatInrFromUsd(costUsd)}).`,
+      message: `[HARVEST-DM] ${APIFY_HARVEST_EMPLOYEES_ACTOR} finished for ${lead.companyName}: ${decisionMakersUpdated} senior profile(s) saved (runId=${run?.id || "n/a"}, ${itemCount} item(s), ${formatInrFromUsd(costUsd)}).`,
       meta: {
         company: lead.companyName,
-        actor: APIFY_PROFILE_ACTOR,
+        actor: APIFY_HARVEST_EMPLOYEES_ACTOR,
         apifyRunId: run?.id,
         itemCount,
+        decisionMakersUpdated,
         foundDirect,
         costInr: formatInrFromUsd(costUsd),
         durationMs: Date.now() - startedAt,
@@ -1191,8 +1532,8 @@ export async function runTier2ApifyProfileEnrichment(
     const msg = err instanceof Error ? err.message : String(err);
     await recordApiUsage({
       provider: "apify",
-      operation: "tier2:profile_enrich",
-      modelOrActor: APIFY_PROFILE_ACTOR,
+      operation: "tier2:harvest_dm",
+      modelOrActor: APIFY_HARVEST_EMPLOYEES_ACTOR,
       status: "ERROR",
       durationMs: Date.now() - startedAt,
       errorMessage: msg,
@@ -1201,20 +1542,20 @@ export async function runTier2ApifyProfileEnrichment(
     await recordAppLog({
       level: "WARN",
       source: "apify",
-      message: `Tier 2 Apify Profile Enricher failed for ${lead.companyName}: ${msg}`,
+      message: `[HARVEST-DM] ${APIFY_HARVEST_EMPLOYEES_ACTOR} failed for ${lead.companyName}: ${msg}`,
       metadata: {
         companyLeadId: lead.id,
-        actorId: APIFY_PROFILE_ACTOR,
+        actorId: APIFY_HARVEST_EMPLOYEES_ACTOR,
         searchRunId,
       },
     });
     await appendRunLog(searchRunId, {
       level: "ERROR",
       source: "APIFY",
-      message: `Apify Profile Enricher failed for ${lead.companyName}: ${msg}`,
+      message: `[HARVEST-DM] ${APIFY_HARVEST_EMPLOYEES_ACTOR} failed for ${lead.companyName}: ${msg}`,
       meta: {
         company: lead.companyName,
-        actor: APIFY_PROFILE_ACTOR,
+        actor: APIFY_HARVEST_EMPLOYEES_ACTOR,
         error: msg,
         durationMs: Date.now() - startedAt,
       },

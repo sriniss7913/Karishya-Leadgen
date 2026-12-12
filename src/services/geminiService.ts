@@ -26,6 +26,7 @@ export interface GeminiGroundedContactPerson {
 export interface GeminiGroundedCompanyResult {
   website: string | null;
   domain: string | null;
+  companyLinkedinUrl?: string | null;
   companyPhone: string | null;
   contacts: GeminiGroundedContactPerson[];
   querySent?: string;
@@ -155,6 +156,7 @@ Return ONLY a valid JSON block with this exact shape:
 {
   "website": "https://example.com" | null,
   "domain": "example.com" | null,
+  "companyLinkedinUrl": "https://www.linkedin.com/company/..." | null,
   "companyPhone": "+91..." | null,
   "contacts": [
     {
@@ -190,6 +192,7 @@ Return ONLY a valid JSON block with this exact shape:
     const parsed = extractJsonFromGeminiText<{
       website?: string | null;
       domain?: string | null;
+      companyLinkedinUrl?: string | null;
       companyPhone?: string | null;
       contacts?: Array<{
         fullName?: string;
@@ -262,6 +265,13 @@ Return ONLY a valid JSON block with this exact shape:
         : null;
     const domain =
       normalizeDomainHost(parsed?.domain) ?? normalizeDomainHost(website);
+    const rawCompanyLi = parsed?.companyLinkedinUrl?.trim() || "";
+    const companyLinkedinMatch = rawCompanyLi.match(
+      /^https:\/\/(?:(?:www|in)\.)?linkedin\.com\/company\/([a-zA-Z0-9_%-]+)\/?$/i
+    );
+    const companyLinkedinUrl = companyLinkedinMatch
+      ? `https://www.linkedin.com/company/${companyLinkedinMatch[1]}`
+      : null;
     const validCompanyPhone = normalizeIndianPhone(parsed?.companyPhone);
     const companyPhone = validCompanyPhone ? validCompanyPhone.formatted : null;
 
@@ -282,6 +292,7 @@ Return ONLY a valid JSON block with this exact shape:
     return {
       website,
       domain,
+      companyLinkedinUrl,
       companyPhone,
       contacts: contacts.slice(0, 2),
       querySent: querySummary,

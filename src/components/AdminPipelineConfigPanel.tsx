@@ -23,6 +23,10 @@ interface PipelineConfigState {
   targetLeadsPerRun: number;
   targetLeadsPerPortal: number;
   perActorRawLimit: PerActorRawLimitState;
+  enableGoogleMapsPhoneFallback: boolean;
+  googleMapsMaxLookupsPerRun: number;
+  enableHarvestDecisionMakerFallback: boolean;
+  harvestMaxCompaniesPerRun: number;
   updatedBy: string | null;
   updatedAt: string | null;
 }
@@ -37,6 +41,10 @@ const DEFAULT_STATE: PipelineConfigState = {
     shine: 30,
     linkedinProfileEnricher: 10,
   },
+  enableGoogleMapsPhoneFallback: true,
+  googleMapsMaxLookupsPerRun: 15,
+  enableHarvestDecisionMakerFallback: true,
+  harvestMaxCompaniesPerRun: 10,
   updatedBy: null,
   updatedAt: null,
 };
@@ -118,6 +126,11 @@ export function AdminPipelineConfigPanel() {
             targetLeadsPerRun: config.targetLeadsPerRun,
             targetLeadsPerPortal: config.targetLeadsPerPortal,
             perActorRawLimit: config.perActorRawLimit,
+            enableGoogleMapsPhoneFallback: config.enableGoogleMapsPhoneFallback,
+            googleMapsMaxLookupsPerRun: config.googleMapsMaxLookupsPerRun,
+            enableHarvestDecisionMakerFallback:
+              config.enableHarvestDecisionMakerFallback,
+            harvestMaxCompaniesPerRun: config.harvestMaxCompaniesPerRun,
           },
         }),
       });
@@ -175,12 +188,6 @@ export function AdminPipelineConfigPanel() {
       label: "Shine Raw Scrape Limit",
       actorId: "dp862/india-jobs-suite",
       hint: "Default: 30 raw results",
-    },
-    {
-      key: "linkedinProfileEnricher",
-      label: "LinkedIn Profile Enricher Cap (Step 4)",
-      actorId: "dev_fusion/linkedin-profile-scraper",
-      hint: "Default: 10 leads/run (strictly gated fallback only)",
     },
   ];
 
@@ -322,6 +329,123 @@ export function AdminPipelineConfigPanel() {
                   </p>
                 </div>
               ))}
+            </div>
+          </div>
+
+          <div className="space-y-3">
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-600">
+              Gated Tier-2 Fallback Enrichers (Cost-Controlled)
+            </h3>
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+              <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-4 space-y-3">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-semibold text-slate-900">
+                      Google Maps Phone Fallback
+                    </div>
+                    <div className="font-mono text-[10px] text-indigo-700">
+                      compass/crawler-google-places
+                    </div>
+                  </div>
+                  <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-semibold text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={config.enableGoogleMapsPhoneFallback}
+                      onChange={(e) =>
+                        setConfig((prev) => ({
+                          ...prev,
+                          enableGoogleMapsPhoneFallback: e.target.checked,
+                        }))
+                      }
+                      className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                    />
+                    Enabled
+                  </label>
+                </div>
+                <div>
+                  <label
+                    htmlFor="maps-max-lookups"
+                    className="block text-[11px] font-medium text-slate-600"
+                  >
+                    Max Lookups Per Run (Default: 15)
+                  </label>
+                  <input
+                    id="maps-max-lookups"
+                    type="number"
+                    min={1}
+                    max={100}
+                    value={config.googleMapsMaxLookupsPerRun}
+                    onChange={(e) => {
+                      const parsed = Number.parseInt(e.target.value, 10);
+                      setConfig((prev) => ({
+                        ...prev,
+                        googleMapsMaxLookupsPerRun:
+                          Number.isFinite(parsed) && parsed > 0 ? parsed : 1,
+                      }));
+                    }}
+                    className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs font-semibold text-slate-900 focus:border-indigo-500 focus:outline-none"
+                  />
+                </div>
+                <p className="text-[10px] text-slate-500">
+                  Runs only for qualified leads missing a valid Indian phone
+                  after Website/MX + Gemini Search (reviews/images disabled).
+                </p>
+              </div>
+
+              <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-4 space-y-3">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-semibold text-slate-900">
+                      HarvestAPI LinkedIn Decision-Maker Fallback
+                    </div>
+                    <div className="font-mono text-[10px] text-indigo-700">
+                      harvestapi/linkedin-company-employees (No Cookies)
+                    </div>
+                  </div>
+                  <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-semibold text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={config.enableHarvestDecisionMakerFallback}
+                      onChange={(e) =>
+                        setConfig((prev) => ({
+                          ...prev,
+                          enableHarvestDecisionMakerFallback: e.target.checked,
+                        }))
+                      }
+                      className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                    />
+                    Enabled
+                  </label>
+                </div>
+                <div>
+                  <label
+                    htmlFor="harvest-max-companies"
+                    className="block text-[11px] font-medium text-slate-600"
+                  >
+                    Max Companies Per Run (Default: 10)
+                  </label>
+                  <input
+                    id="harvest-max-companies"
+                    type="number"
+                    min={1}
+                    max={100}
+                    value={config.harvestMaxCompaniesPerRun}
+                    onChange={(e) => {
+                      const parsed = Number.parseInt(e.target.value, 10);
+                      setConfig((prev) => ({
+                        ...prev,
+                        harvestMaxCompaniesPerRun:
+                          Number.isFinite(parsed) && parsed > 0 ? parsed : 1,
+                      }));
+                    }}
+                    className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs font-semibold text-slate-900 focus:border-indigo-500 focus:outline-none"
+                  />
+                </div>
+                <p className="text-[10px] text-slate-500">
+                  Runs only when a company has a LinkedIn company URL and no
+                  verified CEO/Founder/Owner/HR Head yet (max 3 profiles/company).
+                </p>
+              </div>
             </div>
           </div>
 
