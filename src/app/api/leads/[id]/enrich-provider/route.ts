@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { guardApprovedUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { getProviderApiKeys } from "@/lib/settings";
-import { recordActivityLog, recordApiUsage } from "@/lib/telemetry";
+import { recordActivityLog, recordApiUsage, recordAppLog } from "@/lib/telemetry";
 import { enrichWithContactOut } from "@/services/contactOutService";
 import { requestSignalHireLookup } from "@/services/signalHireService";
 
@@ -175,16 +175,37 @@ export async function POST(req: NextRequest, context: RouteContext) {
   }
 
   // SIGNALHIRE (Async Callback)
+  const dmLinkedin = lead.decisionMakers
+    .map((d) => d.linkedinProfileUrl?.trim())
+    .find(Boolean);
+  const dmEmail = lead.decisionMakers.map((d) => d.email?.trim()).find(Boolean);
+  const dmPhone = lead.decisionMakers
+    .map((d) => d.phoneOrWhatsapp?.trim())
+    .find(Boolean);
+  const posterLinkedin = lead.jobSignals
+    .map((j) => j.jobPosterProfileUrl?.trim())
+    .find(Boolean);
+
   const targetItem =
     targetDm?.linkedinProfileUrl?.trim() ||
     targetDm?.email?.trim() ||
     targetDm?.phoneOrWhatsapp?.trim() ||
+    dmLinkedin ||
+    dmEmail ||
+    dmPhone ||
+    posterLinkedin ||
     lead.secondaryEmail?.trim() ||
     lead.secondaryPhone?.trim() ||
     lead.linkedinUrl?.trim() ||
     "";
 
   if (!targetItem) {
+    await recordAppLog({
+      level: "WARN",
+      source: "signalhire",
+      message: `SignalHire skipped for ${lead.companyName}: no LinkedIn URL, email, or phone number found on lead.`,
+      metadata: { companyLeadId: lead.id, userId: auth.user.id },
+    });
     return NextResponse.json(
       {
         error:
@@ -194,12 +215,34 @@ export async function POST(req: NextRequest, context: RouteContext) {
     );
   }
 
+  const forwardedHost = req.headers
+    .get("x-forwarded-host")
+    ?.split(",")[0]
+    ?.trim();
+  const forwardedProto =
+    req.headers.get("x-forwarded-proto")?.split(",")[0]?.trim() || "https";
+  const inferredOrigin = forwardedHost
+    ? `${forwardedProto}://${forwardedHost}`
+    : req.nextUrl.origin;
+
   const baseUrl = (
     process.env.NEXT_PUBLIC_APP_URL?.trim() ||
     process.env.APP_URL?.trim() ||
-    req.nextUrl.origin
+    inferredOrigin
   ).replace(/\/$/, "");
   const callbackUrl = `${baseUrl}/api/webhooks/signalhire`;
+
+  await recordAppLog({
+    level: "INFO",
+    source: "signalhire",
+    message: `Sending SignalHire lookup for ${lead.companyName} (item=${targetItem})`,
+    metadata: {
+      companyLeadId: lead.id,
+      targetItem,
+      callbackUrl,
+      userId: auth.user.id,
+    },
+  });
 
   try {
     const { requestId } = await requestSignalHireLookup({
@@ -231,7 +274,13 @@ export async function POST(req: NextRequest, context: RouteContext) {
         companyLeadId: lead.id,
         action: "SIGNALHIRE_REQUESTED",
         details: `${auth.user.email} requested SignalHire lookup for ${lead.companyName} (requestId=${requestId}).`,
-        metadata: { provider: "SIGNALHIRE", requestId, targetItem },
+        metadata: { provider: "SIGNALHIRE", requestId, targetItem, callbackUrl },
+      }),
+      recordAppLog({
+        level: "INFO",
+        source: "signalhire",
+        message: `SignalHire accepted lookup for ${lead.companyName} (requestId=${requestId}).`,
+        metadata: { companyLeadId: lead.id, requestId, targetItem, callbackUrl },
       }),
     ]);
 
@@ -241,15 +290,29 @@ export async function POST(req: NextRequest, context: RouteContext) {
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    await recordApiUsage({
-      provider: "signalhire",
-      operation: "candidate_search",
-      modelOrActor: "signalhire_v1",
-      status: "ERROR",
-      durationMs: Date.now() - startedAt,
-      errorMessage: msg,
-      userId: auth.user.id,
-    });
+    console.error(`[SignalHire] Lookup failed for ${lead.companyName}:`, msg);
+    await Promise.all([
+      recordApiUsage({
+        provider: "signalhire",
+        operation: "candidate_search",
+        modelOrActor: "signalhire_v1",
+        status: "ERROR",
+        durationMs: Date.now() - startedAt,
+        errorMessage: msg,
+        userId: auth.user.id,
+      }),
+      recordAppLog({
+        level: "ERROR",
+        source: "signalhire",
+        message: `SignalHire lookup failed for ${lead.companyName}: ${msg}`,
+        metadata: {
+          companyLeadId: lead.id,
+          targetItem,
+          callbackUrl,
+          error: msg,
+        },
+      }),
+    ]);
     return NextResponse.json({ error: msg }, { status: 502 });
   }
 }

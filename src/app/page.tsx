@@ -136,6 +136,7 @@ export default function DashboardPage() {
   } | null>(null);
   const [restoringUndo, setRestoringUndo] = useState(false);
   const [restoredToast, setRestoredToast] = useState<string | null>(null);
+  const [errorToast, setErrorToast] = useState<string | null>(null);
   const [purgingTrash, setPurgingTrash] = useState(false);
   const [bulkEmailOpen, setBulkEmailOpen] = useState(false);
   const [removingLeadId, setRemovingLeadId] = useState<string | null>(null);
@@ -449,6 +450,14 @@ export default function DashboardPage() {
     return () => clearTimeout(timer);
   }, [restoredToast]);
 
+  useEffect(() => {
+    if (!errorToast) return;
+    const timer = setTimeout(() => {
+      setErrorToast(null);
+    }, 8_000);
+    return () => clearTimeout(timer);
+  }, [errorToast]);
+
   const toggleSelectPage = () => {
     if (currentPageIds.length === 0) return;
     setSelectAllFiltered(false);
@@ -665,6 +674,7 @@ export default function DashboardPage() {
   ) => {
     setEnrichingProvider((prev) => ({ ...prev, [lead.id]: provider }));
     setDbError(null);
+    setErrorToast(null);
     try {
       const res = await fetch(`/api/leads/${lead.id}/enrich-provider`, {
         method: "POST",
@@ -673,7 +683,9 @@ export default function DashboardPage() {
       });
       const data = await res.json();
       if (!res.ok) {
-        setDbError(data.error || `${provider} lookup failed.`);
+        const errText = data.error || `${provider} lookup failed.`;
+        setDbError(errText);
+        setErrorToast(errText);
         return;
       }
 
@@ -693,6 +705,11 @@ export default function DashboardPage() {
 
       if (provider === "SIGNALHIRE" && data.status === "pending") {
         setPendingSignalHireIds((prev) => ({ ...prev, [lead.id]: true }));
+        setRestoredToast(
+          `SignalHire lookup queued for ${lead.companyName} (ID: ${
+            data.requestId ?? "pending"
+          }). Waiting for webhook...`
+        );
         let attempts = 0;
         const maxAttempts = 12; // ~48s total
         const pollTimer = setInterval(async () => {
@@ -742,7 +759,9 @@ export default function DashboardPage() {
         }, 4000);
       }
     } catch {
-      setDbError(`Network error while querying ${provider}.`);
+      const errText = `Network error while querying ${provider}.`;
+      setDbError(errText);
+      setErrorToast(errText);
     } finally {
       setEnrichingProvider((prev) => ({ ...prev, [lead.id]: null }));
     }
@@ -2316,7 +2335,7 @@ export default function DashboardPage() {
         </div>
       )}
 
-      {/* Restore Confirmation Toast */}
+      {/* Restore / Enrich Confirmation Toast */}
       {restoredToast && (
         <div className="fixed bottom-5 left-5 z-50 flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-semibold text-emerald-800 shadow-lg">
           <CheckCircle2 className="h-4 w-4 text-emerald-600" />
@@ -2325,6 +2344,21 @@ export default function DashboardPage() {
             type="button"
             onClick={() => setRestoredToast(null)}
             className="ml-1 text-emerald-600 hover:text-emerald-900"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Provider / Action Error Toast */}
+      {errorToast && (
+        <div className="fixed bottom-5 left-5 z-50 flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs font-semibold text-rose-800 shadow-lg">
+          <AlertTriangle className="h-4 w-4 shrink-0 text-rose-600" />
+          <span>{errorToast}</span>
+          <button
+            type="button"
+            onClick={() => setErrorToast(null)}
+            className="ml-1 text-rose-600 hover:text-rose-900"
           >
             <X className="h-3.5 w-3.5" />
           </button>
