@@ -248,7 +248,7 @@ export async function POST(req: NextRequest, context: RouteContext) {
           await tx.decisionMaker.update({
             where: { id: targetDm.id },
             data: {
-              secondaryEmail: result.email,
+              ...(result.email ? { secondaryEmail: result.email } : {}),
               ...(result.phone && !targetDm.secondaryPhone
                 ? { secondaryPhone: result.phone }
                 : {}),
@@ -261,14 +261,14 @@ export async function POST(req: NextRequest, context: RouteContext) {
               verificationSource: "HUNTER",
             },
           });
-        } else {
+        } else if (result.email || result.phone) {
           await tx.decisionMaker.create({
             data: {
               companyLeadId: lead.id,
               fullName: hunterFullName,
               designation: result.position || "Decision Maker",
               email: result.email,
-              emailStatus: "verified",
+              emailStatus: result.email ? "verified" : null,
               secondaryEmail: result.email,
               ...(result.phone ? { secondaryPhone: result.phone } : {}),
               linkedinProfileUrl: result.linkedinUrl,
@@ -281,9 +281,9 @@ export async function POST(req: NextRequest, context: RouteContext) {
         await tx.companyLead.update({
           where: { id: lead.id },
           data: {
-            hunterEmail: result.email,
+            ...(result.email ? { hunterEmail: result.email } : {}),
             ...(result.phone ? { hunterPhone: result.phone } : {}),
-            ...(!lead.secondaryEmail
+            ...(result.email && !lead.secondaryEmail
               ? {
                   secondaryEmail: result.email,
                   secondaryEmailSource: "HUNTER",

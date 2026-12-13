@@ -1,14 +1,14 @@
 import { isValidDirectLinkedInProfileUrl, normalizeIndianPhone } from "@/lib/normalize";
 
 export interface HunterEnrichResult {
-  email: string;
+  email: string | null;
   firstName: string | null;
   lastName: string | null;
   position: string | null;
   confidence: number;
   linkedinUrl: string | null;
   phone: string | null;
-  source: "hunter_email_finder" | "hunter_domain_search";
+  source: "hunter_email_finder" | "hunter_domain_search" | "hunter_company_find";
 }
 
 interface HunterEmailItem {
@@ -205,22 +205,28 @@ export async function enrichWithHunter(params: {
     department
   )}&seniority=${encodeURIComponent(seniority)}&limit=10`;
 
-  let domainData = await fetchHunterJson<{ emails?: HunterEmailItem[] }>(
-    filteredUrl,
-    apiKey
-  );
+  let domainData = await fetchHunterJson<{
+    domain?: string | null;
+    emails?: HunterEmailItem[];
+  }>(filteredUrl, apiKey);
 
   let rawEmails = Array.isArray(domainData.emails) ? domainData.emails : [];
 
   // Fallback if filtered query returned 0 emails
   if (rawEmails.length === 0) {
     const fallbackUrl = `https://api.hunter.io/v2/domain-search?${companyParam}&type=personal&limit=10`;
-    domainData = await fetchHunterJson<{ emails?: HunterEmailItem[] }>(
-      fallbackUrl,
-      apiKey
-    );
+    domainData = await fetchHunterJson<{
+      domain?: string | null;
+      emails?: HunterEmailItem[];
+    }>(fallbackUrl, apiKey);
     rawEmails = Array.isArray(domainData.emails) ? domainData.emails : [];
   }
+
+  const resolvedDomain =
+    cleanDomain ||
+    (typeof domainData.domain === "string" && domainData.domain.trim()
+      ? domainData.domain.trim().replace(/^www\./i, "")
+      : null);
 
   const validCandidates = rawEmails.filter(
     (item) =>
@@ -229,25 +235,67 @@ export async function enrichWithHunter(params: {
       !isExcludedEmail(item.value.trim())
   );
 
-  if (validCandidates.length === 0) {
+  let email: string | null = null;
+  let firstName: string | null = null;
+  let lastName: string | null = null;
+  let position: string | null = null;
+  let confidence = 70;
+  let linkedinUrl: string | null = null;
+  let phone: string | null = null;
+
+  if (validCandidates.length > 0) {
+    validCandidates.sort(
+      (a, b) =>
+        scoreDomainSearchEmail(b, params.targetDesignation) -
+        scoreDomainSearchEmail(a, params.targetDesignation)
+    );
+    const best = validCandidates[0];
+    email = best.value!.trim().toLowerCase();
+    firstName = best.first_name?.trim() || null;
+    lastName = best.last_name?.trim() || null;
+    position = best.position?.trim() || null;
+    confidence = typeof best.confidence === "number" ? best.confidence : 70;
+    linkedinUrl = isValidDirectLinkedInProfileUrl(best.linkedin);
+    phone = normalizeHunterPhone(best.phone_number);
+  }
+
+  // Step 3: Company Phone Enrichment fallback via GET /v2/companies/find?domain=<domain>
+  if (!phone && resolvedDomain) {
+    try {
+      const companyData = await fetchHunterJson<{
+        phone?: string | null;
+        phone_number?: string | null;
+        site?: { phoneNumbers?: string[] } | null;
+      }>(
+        `https://api.hunter.io/v2/companies/find?domain=${encodeURIComponent(
+          resolvedDomain
+        )}`,
+        apiKey
+      );
+      const rawCompanyPhone =
+        companyData.phone ||
+        companyData.phone_number ||
+        (Array.isArray(companyData.site?.phoneNumbers)
+          ? companyData.site?.phoneNumbers[0]
+          : null);
+      phone = normalizeHunterPhone(rawCompanyPhone);
+    } catch {
+      // Non-fatal: Company Enrichment endpoint may not be included in all Hunter plans
+    }
+  }
+
+  if (!email && !phone) {
     return null;
   }
 
-  validCandidates.sort(
-    (a, b) =>
-      scoreDomainSearchEmail(b, params.targetDesignation) -
-      scoreDomainSearchEmail(a, params.targetDesignation)
-  );
-
-  const best = validCandidates[0];
   return {
-    email: best.value!.trim().toLowerCase(),
-    firstName: best.first_name?.trim() || null,
-    lastName: best.last_name?.trim() || null,
-    position: best.position?.trim() || null,
-    confidence: typeof best.confidence === "number" ? best.confidence : 70,
-    linkedinUrl: isValidDirectLinkedInProfileUrl(best.linkedin),
-    phone: normalizeHunterPhone(best.phone_number),
-    source: "hunter_domain_search",
+    email,
+    firstName,
+    lastName,
+    position,
+    confidence,
+    linkedinUrl,
+    phone,
+    source: email ? "hunter_domain_search" : "hunter_company_find",
   };
 }
