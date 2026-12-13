@@ -281,8 +281,14 @@ export async function POST(req: NextRequest, context: RouteContext) {
         await tx.companyLead.update({
           where: { id: lead.id },
           data: {
-            secondaryEmail: result.email,
-            secondaryEmailSource: "HUNTER",
+            hunterEmail: result.email,
+            ...(result.phone ? { hunterPhone: result.phone } : {}),
+            ...(!lead.secondaryEmail
+              ? {
+                  secondaryEmail: result.email,
+                  secondaryEmailSource: "HUNTER",
+                }
+              : {}),
             ...(result.phone && !lead.secondaryPhone
               ? {
                   secondaryPhone: result.phone,
@@ -338,6 +344,8 @@ export async function POST(req: NextRequest, context: RouteContext) {
 
       return NextResponse.json({
         status: "completed",
+        hunterEmail: result.email,
+        hunterPhone: result.phone,
         secondaryEmail: result.email,
         secondaryPhone: result.phone,
         source: "HUNTER",

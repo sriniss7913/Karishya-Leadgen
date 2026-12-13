@@ -23,13 +23,20 @@ export async function PATCH(req: NextRequest, context: RouteContext) {
   }
 
   const field =
-    body.field === "email" || body.field === "phone" || body.field === "both"
+    body.field === "email" ||
+    body.field === "phone" ||
+    body.field === "both" ||
+    body.field === "hunterEmail" ||
+    body.field === "hunterPhone"
       ? body.field
       : null;
 
   if (!field) {
     return NextResponse.json(
-      { error: 'field must be "email", "phone", or "both".' },
+      {
+        error:
+          'field must be "email", "phone", "both", "hunterEmail", or "hunterPhone".',
+      },
       { status: 400 }
     );
   }
@@ -55,14 +62,20 @@ export async function PATCH(req: NextRequest, context: RouteContext) {
     null;
 
   const emailToPromote =
-    targetDm?.secondaryEmail || lead.secondaryEmail || null;
+    field === "hunterEmail"
+      ? lead.hunterEmail || null
+      : targetDm?.secondaryEmail || lead.secondaryEmail || null;
   const phoneToPromote =
-    targetDm?.secondaryPhone || lead.secondaryPhone || null;
+    field === "hunterPhone"
+      ? lead.hunterPhone || null
+      : targetDm?.secondaryPhone || lead.secondaryPhone || null;
 
   const shouldPromoteEmail =
-    (field === "email" || field === "both") && Boolean(emailToPromote);
+    (field === "email" || field === "both" || field === "hunterEmail") &&
+    Boolean(emailToPromote);
   const shouldPromotePhone =
-    (field === "phone" || field === "both") && Boolean(phoneToPromote);
+    (field === "phone" || field === "both" || field === "hunterPhone") &&
+    Boolean(phoneToPromote);
 
   if (!shouldPromoteEmail && !shouldPromotePhone) {
     return NextResponse.json(

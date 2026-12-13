@@ -126,6 +126,8 @@ model CompanyLead {
   secondaryEmailSource String?            @map("secondary_email_source")
   secondaryPhone      String?             @map("secondary_phone")
   secondaryPhoneSource String?            @map("secondary_phone_source")
+  hunterEmail         String?
+  hunterPhone         String?
   signalHireRequestId String?             @map("signal_hire_request_id")
   lastEnrichedAt      DateTime?
   apifyDeepScanStatus ApifyDeepScanStatus @default(PENDING) @map("apify_deep_scan_status")

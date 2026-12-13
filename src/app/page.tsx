@@ -103,7 +103,7 @@ export default function DashboardPage() {
     Record<string, boolean>
   >({});
   const [promotingSecondary, setPromotingSecondary] = useState<
-    Record<string, "email" | "phone" | null>
+    Record<string, "email" | "phone" | "hunterEmail" | "hunterPhone" | null>
   >({});
   const [copiedText, setCopiedText] = useState<string | null>(null);
   const [targetLeadsPerRun, setTargetLeadsPerRun] = useState(40);
@@ -814,7 +814,7 @@ export default function DashboardPage() {
 
   const handlePromoteSecondary = async (
     lead: CompanyLeadDTO,
-    field: "email" | "phone"
+    field: "email" | "phone" | "hunterEmail" | "hunterPhone"
   ) => {
     setPromotingSecondary((prev) => ({ ...prev, [lead.id]: field }));
     try {
@@ -1774,9 +1774,33 @@ export default function DashboardPage() {
                                     lead.secondaryPhoneSource ||
                                     topDm?.verificationSource ||
                                     null;
-                                  if (!secEmail && !secPhone) return null;
+                                  const hunterEmail = lead.hunterEmail || null;
+                                  const hunterPhone = lead.hunterPhone || null;
+                                  const showSecEmail =
+                                    Boolean(secEmail) &&
+                                    !(
+                                      secEmail === hunterEmail &&
+                                      secEmailSource === "HUNTER"
+                                    );
+                                  const showSecPhone =
+                                    Boolean(secPhone) &&
+                                    !(
+                                      secPhone === hunterPhone &&
+                                      secPhoneSource === "HUNTER"
+                                    );
+                                  if (
+                                    !showSecEmail &&
+                                    !showSecPhone &&
+                                    !hunterEmail &&
+                                    !hunterPhone
+                                  ) {
+                                    return null;
+                                  }
                                   const secWaDigits = secPhone
                                     ? formatWhatsAppNumber(secPhone)
+                                    : "";
+                                  const hunterWaDigits = hunterPhone
+                                    ? formatWhatsAppNumber(hunterPhone)
                                     : "";
 
                                   return (
@@ -1784,7 +1808,7 @@ export default function DashboardPage() {
                                       className="mt-1.5 space-y-1 border-t border-slate-100 pt-1.5"
                                       onClick={(e) => e.stopPropagation()}
                                     >
-                                      {secEmail && (
+                                      {showSecEmail && secEmail && (
                                         <div className="flex items-center justify-between gap-1 text-[10px]">
                                           <div className="flex min-w-0 items-center gap-1">
                                             <span className="shrink-0 rounded bg-sky-100 px-1 py-0.2 font-semibold text-sky-800">
@@ -1834,7 +1858,7 @@ export default function DashboardPage() {
                                         </div>
                                       )}
 
-                                      {secPhone && (
+                                      {showSecPhone && secPhone && (
                                         <div className="flex items-center justify-between gap-1 text-[10px]">
                                           <div className="flex min-w-0 items-center gap-1">
                                             <span className="shrink-0 rounded bg-emerald-100 px-1 py-0.2 font-semibold text-emerald-800">
@@ -1887,6 +1911,111 @@ export default function DashboardPage() {
                                                 void handlePromoteSecondary(
                                                   lead,
                                                   "phone"
+                                                )
+                                              }
+                                              className="rounded p-0.5 text-indigo-600 hover:bg-indigo-50 disabled:opacity-50"
+                                            >
+                                              <ArrowUpRight className="h-3 w-3" />
+                                            </button>
+                                          </div>
+                                        </div>
+                                      )}
+
+                                      {hunterEmail && (
+                                        <div className="flex items-center justify-between gap-1 text-[10px]">
+                                          <div className="flex min-w-0 items-center gap-1">
+                                            <span className="shrink-0 rounded bg-amber-100 px-1 py-0.2 font-semibold text-amber-800">
+                                              Hunter
+                                            </span>
+                                            <span className="truncate font-mono text-slate-700">
+                                              {hunterEmail}
+                                            </span>
+                                          </div>
+                                          <div className="flex shrink-0 items-center gap-0.5">
+                                            <button
+                                              type="button"
+                                              title="Copy Hunter email"
+                                              onClick={() =>
+                                                void handleCopyText(hunterEmail)
+                                              }
+                                              className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                                            >
+                                              {copiedText === hunterEmail ? (
+                                                <Check className="h-3 w-3 text-emerald-600" />
+                                              ) : (
+                                                <Copy className="h-3 w-3" />
+                                              )}
+                                            </button>
+                                            <button
+                                              type="button"
+                                              title="Promote Hunter Email to Primary"
+                                              disabled={
+                                                promotingSecondary[lead.id] ===
+                                                "hunterEmail"
+                                              }
+                                              onClick={() =>
+                                                void handlePromoteSecondary(
+                                                  lead,
+                                                  "hunterEmail"
+                                                )
+                                              }
+                                              className="rounded p-0.5 text-indigo-600 hover:bg-indigo-50 disabled:opacity-50"
+                                            >
+                                              <ArrowUpRight className="h-3 w-3" />
+                                            </button>
+                                          </div>
+                                        </div>
+                                      )}
+
+                                      {hunterPhone && (
+                                        <div className="flex items-center justify-between gap-1 text-[10px]">
+                                          <div className="flex min-w-0 items-center gap-1">
+                                            <span className="shrink-0 rounded bg-amber-100 px-1 py-0.2 font-semibold text-amber-800">
+                                              Hunter
+                                            </span>
+                                            <span className="truncate font-mono font-semibold text-emerald-800">
+                                              {hunterPhone}
+                                            </span>
+                                          </div>
+                                          <div className="flex shrink-0 items-center gap-0.5">
+                                            <button
+                                              type="button"
+                                              title="Copy Hunter phone"
+                                              onClick={() =>
+                                                void handleCopyText(hunterPhone)
+                                              }
+                                              className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                                            >
+                                              {copiedText === hunterPhone ? (
+                                                <Check className="h-3 w-3 text-emerald-600" />
+                                              ) : (
+                                                <Copy className="h-3 w-3" />
+                                              )}
+                                            </button>
+                                            {hunterWaDigits && (
+                                              <a
+                                                href={`https://wa.me/${hunterWaDigits}?text=${encodeURIComponent(
+                                                  staticPitch
+                                                )}`}
+                                                target="_blank"
+                                                rel="noopener noreferrer"
+                                                title={`WhatsApp +${hunterWaDigits}`}
+                                                className="rounded p-0.5 text-emerald-600 hover:bg-emerald-50"
+                                              >
+                                                <MessageCircle className="h-3 w-3" />
+                                              </a>
+                                            )}
+                                            <button
+                                              type="button"
+                                              title="Promote Hunter Phone to Primary"
+                                              disabled={
+                                                promotingSecondary[lead.id] ===
+                                                "hunterPhone"
+                                              }
+                                              onClick={() =>
+                                                void handlePromoteSecondary(
+                                                  lead,
+                                                  "hunterPhone"
                                                 )
                                               }
                                               className="rounded p-0.5 text-indigo-600 hover:bg-indigo-50 disabled:opacity-50"
@@ -2170,6 +2299,8 @@ export default function DashboardPage() {
 
                                       {(() => {
                                         const hasHunter =
+                                          Boolean(lead.hunterEmail) ||
+                                          Boolean(lead.hunterPhone) ||
                                           lead.secondaryEmailSource ===
                                             "HUNTER" ||
                                           lead.secondaryPhoneSource ===
