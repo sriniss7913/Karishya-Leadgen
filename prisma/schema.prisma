@@ -294,6 +294,7 @@ model PipelineConfig {
   harvestMaxCompaniesPerRun          Int      @default(10) @map("harvest_max_companies_per_run")
   contactOutApiKey                   String   @default("") @map("contact_out_api_key") @db.Text
   signalHireApiKey                   String   @default("") @map("signal_hire_api_key") @db.Text
+  hunterApiKey                       String   @default("") @map("hunter_api_key") @db.Text
   updatedBy                          String?  @map("updated_by")
   updatedAt                          DateTime @updatedAt @map("updated_at")
 }

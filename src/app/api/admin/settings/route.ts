@@ -52,6 +52,7 @@ export async function PATCH(req: NextRequest) {
         harvestMaxCompaniesPerRun?: number;
         contactOutApiKey?: string;
         signalHireApiKey?: string;
+        hunterApiKey?: string;
       };
     };
     try {

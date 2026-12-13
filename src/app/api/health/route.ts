@@ -40,6 +40,7 @@ export async function GET() {
     apolloConfigured,
     contactOutConfigured: Boolean(pipelineConfig.contactOutConfigured),
     signalHireConfigured: Boolean(pipelineConfig.signalHireConfigured),
+    hunterConfigured: Boolean(pipelineConfig.hunterConfigured),
     redisConfigured,
     model: activeModel,
     pipelineConfig,

@@ -92,8 +92,9 @@ export default function DashboardPage() {
   const [apolloConfigured, setApolloConfigured] = useState(true);
   const [contactOutConfigured, setContactOutConfigured] = useState(false);
   const [signalHireConfigured, setSignalHireConfigured] = useState(false);
+  const [hunterConfigured, setHunterConfigured] = useState(false);
   const [enrichingProvider, setEnrichingProvider] = useState<
-    Record<string, "CONTACTOUT" | "SIGNALHIRE" | null>
+    Record<string, "CONTACTOUT" | "SIGNALHIRE" | "HUNTER" | null>
   >({});
   const [pendingSignalHireIds, setPendingSignalHireIds] = useState<
     Record<string, boolean>
@@ -173,6 +174,7 @@ export default function DashboardPage() {
       setApolloConfigured(Boolean(data.apolloConfigured));
       setContactOutConfigured(Boolean(data.contactOutConfigured));
       setSignalHireConfigured(Boolean(data.signalHireConfigured));
+      setHunterConfigured(Boolean(data.hunterConfigured));
       if (data.model) {
         setSelectedModel(resolveGeminiModel(data.model));
       }
@@ -673,7 +675,7 @@ export default function DashboardPage() {
 
   const handleEnrichProvider = async (
     lead: CompanyLeadDTO,
-    provider: "CONTACTOUT" | "SIGNALHIRE"
+    provider: "CONTACTOUT" | "SIGNALHIRE" | "HUNTER"
   ) => {
     setEnrichingProvider((prev) => ({ ...prev, [lead.id]: provider }));
     setDbError(null);
@@ -690,6 +692,33 @@ export default function DashboardPage() {
         setDbError(errText);
         setErrorToast(errText);
         return;
+      }
+
+      if (provider === "HUNTER") {
+        if (data.status === "not_found") {
+          setRestoredToast(
+            data.message ||
+              `Hunter found no email for ${lead.companyName} (0 credits used).`
+          );
+          return;
+        }
+        if (data.lead) {
+          const updated = data.lead as CompanyLeadDTO;
+          setLeads((prev) =>
+            prev.map((l) => (l.id === updated.id ? updated : l))
+          );
+          setSelectedLead((prev) =>
+            prev?.id === updated.id ? updated : prev
+          );
+          setRestoredToast(
+            `Hunter enriched ${lead.companyName}${
+              updated.secondaryEmail
+                ? ` (${updated.secondaryEmail})`
+                : ""
+            }.`
+          );
+          return;
+        }
       }
 
       if (provider === "CONTACTOUT" && data.lead) {
@@ -1761,6 +1790,8 @@ export default function DashboardPage() {
                                             <span className="shrink-0 rounded bg-sky-100 px-1 py-0.2 font-semibold text-sky-800">
                                               {secEmailSource === "SIGNALHIRE"
                                                 ? "SignalHire"
+                                                : secEmailSource === "HUNTER"
+                                                ? "Hunter"
                                                 : "ContactOut"}
                                             </span>
                                             <span className="truncate font-mono text-slate-700">
@@ -1809,6 +1840,8 @@ export default function DashboardPage() {
                                             <span className="shrink-0 rounded bg-emerald-100 px-1 py-0.2 font-semibold text-emerald-800">
                                               {secPhoneSource === "SIGNALHIRE"
                                                 ? "SignalHire"
+                                                : secPhoneSource === "HUNTER"
+                                                ? "Hunter"
                                                 : "ContactOut"}
                                             </span>
                                             <span className="truncate font-mono text-emerald-800 font-semibold">
@@ -2131,6 +2164,60 @@ export default function DashboardPage() {
                                               : timedOutSh
                                               ? "Timed out / Retry"
                                               : "SignalHire"}
+                                          </button>
+                                        );
+                                      })()}
+
+                                      {(() => {
+                                        const hasHunter =
+                                          lead.secondaryEmailSource ===
+                                            "HUNTER" ||
+                                          lead.secondaryPhoneSource ===
+                                            "HUNTER";
+                                        const canRunHunter =
+                                          hunterConfigured &&
+                                          (Boolean(lead.companyName?.trim()) ||
+                                            Boolean(lead.website?.trim()));
+                                        const loadingHunter =
+                                          enrichingProvider[lead.id] ===
+                                          "HUNTER";
+                                        return (
+                                          <button
+                                            type="button"
+                                            disabled={
+                                              !canRunHunter || loadingHunter
+                                            }
+                                            title={
+                                              !hunterConfigured
+                                                ? "Configure API key in Admin Panel"
+                                                : !lead.companyName?.trim() &&
+                                                  !lead.website?.trim()
+                                                ? "Requires company name or website"
+                                                : hasHunter
+                                                ? "Verified via Hunter.io (click to refresh)"
+                                                : "Lookup email via Hunter.io (company & designation)"
+                                            }
+                                            onClick={() =>
+                                              void handleEnrichProvider(
+                                                lead,
+                                                "HUNTER"
+                                              )
+                                            }
+                                            className={cn(
+                                              "inline-flex items-center gap-0.5 rounded border px-1.5 py-0.5 text-[10px] font-semibold transition",
+                                              !canRunHunter
+                                                ? "cursor-not-allowed border-slate-200 bg-slate-100 text-slate-400"
+                                                : hasHunter
+                                                ? "border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
+                                                : "border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100"
+                                            )}
+                                          >
+                                            {loadingHunter ? (
+                                              <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                                            ) : hasHunter ? (
+                                              <Check className="h-2.5 w-2.5" />
+                                            ) : null}
+                                            Hunter
                                           </button>
                                         );
                                       })()}

@@ -28,8 +28,10 @@ export interface PipelineConfigDTO {
   harvestMaxCompaniesPerRun: number;
   contactOutConfigured?: boolean;
   signalHireConfigured?: boolean;
+  hunterConfigured?: boolean;
   contactOutApiKey?: string;
   signalHireApiKey?: string;
+  hunterApiKey?: string;
   updatedBy: string | null;
   updatedAt: string | null;
 }
@@ -50,6 +52,7 @@ export const DEFAULT_PIPELINE_CONFIG: PipelineConfigDTO = {
   harvestMaxCompaniesPerRun: 10,
   contactOutConfigured: false,
   signalHireConfigured: false,
+  hunterConfigured: false,
   updatedBy: null,
   updatedAt: null,
 };
@@ -106,12 +109,15 @@ export async function getPipelineConfig(): Promise<PipelineConfigDTO> {
         perActorRawLimit: { ...DEFAULT_PIPELINE_CONFIG.perActorRawLimit },
         contactOutConfigured: Boolean(process.env.CONTACTOUT_API_KEY?.trim()),
         signalHireConfigured: Boolean(process.env.SIGNALHIRE_API_KEY?.trim()),
+        hunterConfigured: Boolean(process.env.HUNTER_API_KEY?.trim()),
       };
     }
     const contactOutKey =
       row.contactOutApiKey?.trim() || process.env.CONTACTOUT_API_KEY?.trim() || "";
     const signalHireKey =
       row.signalHireApiKey?.trim() || process.env.SIGNALHIRE_API_KEY?.trim() || "";
+    const hunterKey =
+      row.hunterApiKey?.trim() || process.env.HUNTER_API_KEY?.trim() || "";
     return {
       targetLeadsPerRun: clampPositiveInt(
         row.targetLeadsPerRun,
@@ -142,6 +148,7 @@ export async function getPipelineConfig(): Promise<PipelineConfigDTO> {
       ),
       contactOutConfigured: Boolean(contactOutKey),
       signalHireConfigured: Boolean(signalHireKey),
+      hunterConfigured: Boolean(hunterKey),
       updatedBy: row.updatedBy ?? null,
       updatedAt: row.updatedAt ? row.updatedAt.toISOString() : null,
     };
@@ -151,6 +158,7 @@ export async function getPipelineConfig(): Promise<PipelineConfigDTO> {
       perActorRawLimit: { ...DEFAULT_PIPELINE_CONFIG.perActorRawLimit },
       contactOutConfigured: Boolean(process.env.CONTACTOUT_API_KEY?.trim()),
       signalHireConfigured: Boolean(process.env.SIGNALHIRE_API_KEY?.trim()),
+      hunterConfigured: Boolean(process.env.HUNTER_API_KEY?.trim()),
     };
   }
 }
@@ -158,11 +166,16 @@ export async function getPipelineConfig(): Promise<PipelineConfigDTO> {
 export async function getProviderApiKeys(): Promise<{
   contactOutApiKey: string;
   signalHireApiKey: string;
+  hunterApiKey: string;
 }> {
   try {
     const row = await prisma.pipelineConfig.findUnique({
       where: { id: GLOBAL_SETTINGS_ID },
-      select: { contactOutApiKey: true, signalHireApiKey: true },
+      select: {
+        contactOutApiKey: true,
+        signalHireApiKey: true,
+        hunterApiKey: true,
+      },
     });
     return {
       contactOutApiKey:
@@ -173,11 +186,16 @@ export async function getProviderApiKeys(): Promise<{
         row?.signalHireApiKey?.trim() ||
         process.env.SIGNALHIRE_API_KEY?.trim() ||
         "",
+      hunterApiKey:
+        row?.hunterApiKey?.trim() ||
+        process.env.HUNTER_API_KEY?.trim() ||
+        "",
     };
   } catch {
     return {
       contactOutApiKey: process.env.CONTACTOUT_API_KEY?.trim() || "",
       signalHireApiKey: process.env.SIGNALHIRE_API_KEY?.trim() || "",
+      hunterApiKey: process.env.HUNTER_API_KEY?.trim() || "",
     };
   }
 }
@@ -193,6 +211,7 @@ export async function updatePipelineConfig(
     harvestMaxCompaniesPerRun?: unknown;
     contactOutApiKey?: unknown;
     signalHireApiKey?: unknown;
+    hunterApiKey?: unknown;
   },
   adminEmail: string
 ): Promise<PipelineConfigDTO> {
@@ -237,6 +256,10 @@ export async function updatePipelineConfig(
     typeof input.signalHireApiKey === "string" && input.signalHireApiKey.trim()
       ? input.signalHireApiKey.trim()
       : existingKeys.signalHireApiKey;
+  const nextHunterKey =
+    typeof input.hunterApiKey === "string" && input.hunterApiKey.trim()
+      ? input.hunterApiKey.trim()
+      : existingKeys.hunterApiKey;
 
   const saved = await prisma.pipelineConfig.upsert({
     where: { id: GLOBAL_SETTINGS_ID },
@@ -256,6 +279,9 @@ export async function updatePipelineConfig(
       input.signalHireApiKey.trim()
         ? { signalHireApiKey: input.signalHireApiKey.trim() }
         : {}),
+      ...(typeof input.hunterApiKey === "string" && input.hunterApiKey.trim()
+        ? { hunterApiKey: input.hunterApiKey.trim() }
+        : {}),
       updatedBy: adminEmail,
     },
     create: {
@@ -269,6 +295,7 @@ export async function updatePipelineConfig(
       harvestMaxCompaniesPerRun: nextHarvestMax,
       contactOutApiKey: nextContactOutKey,
       signalHireApiKey: nextSignalHireKey,
+      hunterApiKey: nextHunterKey,
       updatedBy: adminEmail,
     },
   });
@@ -286,6 +313,9 @@ export async function updatePipelineConfig(
     ),
     signalHireConfigured: Boolean(
       saved.signalHireApiKey?.trim() || process.env.SIGNALHIRE_API_KEY?.trim()
+    ),
+    hunterConfigured: Boolean(
+      saved.hunterApiKey?.trim() || process.env.HUNTER_API_KEY?.trim()
     ),
     updatedBy: saved.updatedBy,
     updatedAt: saved.updatedAt.toISOString(),
