@@ -93,8 +93,9 @@ export default function DashboardPage() {
   const [contactOutConfigured, setContactOutConfigured] = useState(false);
   const [signalHireConfigured, setSignalHireConfigured] = useState(false);
   const [hunterConfigured, setHunterConfigured] = useState(false);
+  const [serperConfigured, setSerperConfigured] = useState(false);
   const [enrichingProvider, setEnrichingProvider] = useState<
-    Record<string, "CONTACTOUT" | "SIGNALHIRE" | "HUNTER" | null>
+    Record<string, "CONTACTOUT" | "SIGNALHIRE" | "HUNTER" | "SERPER" | null>
   >({});
   const [pendingSignalHireIds, setPendingSignalHireIds] = useState<
     Record<string, boolean>
@@ -103,7 +104,16 @@ export default function DashboardPage() {
     Record<string, boolean>
   >({});
   const [promotingSecondary, setPromotingSecondary] = useState<
-    Record<string, "email" | "phone" | "hunterEmail" | "hunterPhone" | null>
+    Record<
+      string,
+      | "email"
+      | "phone"
+      | "hunterEmail"
+      | "hunterPhone"
+      | "serperEmail"
+      | "serperPhone"
+      | null
+    >
   >({});
   const [copiedText, setCopiedText] = useState<string | null>(null);
   const [targetLeadsPerRun, setTargetLeadsPerRun] = useState(40);
@@ -175,6 +185,7 @@ export default function DashboardPage() {
       setContactOutConfigured(Boolean(data.contactOutConfigured));
       setSignalHireConfigured(Boolean(data.signalHireConfigured));
       setHunterConfigured(Boolean(data.hunterConfigured));
+      setSerperConfigured(Boolean(data.serperConfigured));
       if (data.model) {
         setSelectedModel(resolveGeminiModel(data.model));
       }
@@ -675,7 +686,7 @@ export default function DashboardPage() {
 
   const handleEnrichProvider = async (
     lead: CompanyLeadDTO,
-    provider: "CONTACTOUT" | "SIGNALHIRE" | "HUNTER"
+    provider: "CONTACTOUT" | "SIGNALHIRE" | "HUNTER" | "SERPER"
   ) => {
     setEnrichingProvider((prev) => ({ ...prev, [lead.id]: provider }));
     setDbError(null);
@@ -692,6 +703,35 @@ export default function DashboardPage() {
         setDbError(errText);
         setErrorToast(errText);
         return;
+      }
+
+      if (provider === "SERPER") {
+        if (data.status === "not_found") {
+          setRestoredToast(
+            data.message ||
+              `Serper found no Indian phone or email for ${lead.companyName}.`
+          );
+          return;
+        }
+        if (data.lead) {
+          const updated = data.lead as CompanyLeadDTO;
+          setLeads((prev) =>
+            prev.map((l) => (l.id === updated.id ? updated : l))
+          );
+          setSelectedLead((prev) =>
+            prev?.id === updated.id ? updated : prev
+          );
+          setRestoredToast(
+            `Serper enriched ${lead.companyName}${
+              updated.serperPhone || updated.serperEmail
+                ? ` (${[updated.serperPhone, updated.serperEmail]
+                    .filter(Boolean)
+                    .join(" · ")})`
+                : ""
+            }.`
+          );
+          return;
+        }
       }
 
       if (provider === "HUNTER") {
@@ -814,7 +854,13 @@ export default function DashboardPage() {
 
   const handlePromoteSecondary = async (
     lead: CompanyLeadDTO,
-    field: "email" | "phone" | "hunterEmail" | "hunterPhone"
+    field:
+      | "email"
+      | "phone"
+      | "hunterEmail"
+      | "hunterPhone"
+      | "serperEmail"
+      | "serperPhone"
   ) => {
     setPromotingSecondary((prev) => ({ ...prev, [lead.id]: field }));
     try {
@@ -1776,23 +1822,35 @@ export default function DashboardPage() {
                                     null;
                                   const hunterEmail = lead.hunterEmail || null;
                                   const hunterPhone = lead.hunterPhone || null;
+                                  const serperEmail = lead.serperEmail || null;
+                                  const serperPhone = lead.serperPhone || null;
                                   const showSecEmail =
                                     Boolean(secEmail) &&
                                     !(
                                       secEmail === hunterEmail &&
                                       secEmailSource === "HUNTER"
+                                    ) &&
+                                    !(
+                                      secEmail === serperEmail &&
+                                      secEmailSource === "SERPER"
                                     );
                                   const showSecPhone =
                                     Boolean(secPhone) &&
                                     !(
                                       secPhone === hunterPhone &&
                                       secPhoneSource === "HUNTER"
+                                    ) &&
+                                    !(
+                                      secPhone === serperPhone &&
+                                      secPhoneSource === "SERPER"
                                     );
                                   if (
                                     !showSecEmail &&
                                     !showSecPhone &&
                                     !hunterEmail &&
-                                    !hunterPhone
+                                    !hunterPhone &&
+                                    !serperEmail &&
+                                    !serperPhone
                                   ) {
                                     return null;
                                   }
@@ -1801,6 +1859,9 @@ export default function DashboardPage() {
                                     : "";
                                   const hunterWaDigits = hunterPhone
                                     ? formatWhatsAppNumber(hunterPhone)
+                                    : "";
+                                  const serperWaDigits = serperPhone
+                                    ? formatWhatsAppNumber(serperPhone)
                                     : "";
 
                                   return (
@@ -2016,6 +2077,111 @@ export default function DashboardPage() {
                                                 void handlePromoteSecondary(
                                                   lead,
                                                   "hunterPhone"
+                                                )
+                                              }
+                                              className="rounded p-0.5 text-indigo-600 hover:bg-indigo-50 disabled:opacity-50"
+                                            >
+                                              <ArrowUpRight className="h-3 w-3" />
+                                            </button>
+                                          </div>
+                                        </div>
+                                      )}
+
+                                      {serperEmail && (
+                                        <div className="flex items-center justify-between gap-1 text-[10px]">
+                                          <div className="flex min-w-0 items-center gap-1">
+                                            <span className="shrink-0 rounded bg-teal-100 px-1 py-0.2 font-semibold text-teal-800">
+                                              Serper
+                                            </span>
+                                            <span className="truncate font-mono text-slate-700">
+                                              {serperEmail}
+                                            </span>
+                                          </div>
+                                          <div className="flex shrink-0 items-center gap-0.5">
+                                            <button
+                                              type="button"
+                                              title="Copy Serper email"
+                                              onClick={() =>
+                                                void handleCopyText(serperEmail)
+                                              }
+                                              className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                                            >
+                                              {copiedText === serperEmail ? (
+                                                <Check className="h-3 w-3 text-emerald-600" />
+                                              ) : (
+                                                <Copy className="h-3 w-3" />
+                                              )}
+                                            </button>
+                                            <button
+                                              type="button"
+                                              title="Promote Serper Email to Primary"
+                                              disabled={
+                                                promotingSecondary[lead.id] ===
+                                                "serperEmail"
+                                              }
+                                              onClick={() =>
+                                                void handlePromoteSecondary(
+                                                  lead,
+                                                  "serperEmail"
+                                                )
+                                              }
+                                              className="rounded p-0.5 text-indigo-600 hover:bg-indigo-50 disabled:opacity-50"
+                                            >
+                                              <ArrowUpRight className="h-3 w-3" />
+                                            </button>
+                                          </div>
+                                        </div>
+                                      )}
+
+                                      {serperPhone && (
+                                        <div className="flex items-center justify-between gap-1 text-[10px]">
+                                          <div className="flex min-w-0 items-center gap-1">
+                                            <span className="shrink-0 rounded bg-teal-100 px-1 py-0.2 font-semibold text-teal-800">
+                                              Serper
+                                            </span>
+                                            <span className="truncate font-mono font-semibold text-emerald-800">
+                                              {serperPhone}
+                                            </span>
+                                          </div>
+                                          <div className="flex shrink-0 items-center gap-0.5">
+                                            <button
+                                              type="button"
+                                              title="Copy Serper phone"
+                                              onClick={() =>
+                                                void handleCopyText(serperPhone)
+                                              }
+                                              className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                                            >
+                                              {copiedText === serperPhone ? (
+                                                <Check className="h-3 w-3 text-emerald-600" />
+                                              ) : (
+                                                <Copy className="h-3 w-3" />
+                                              )}
+                                            </button>
+                                            {serperWaDigits && (
+                                              <a
+                                                href={`https://wa.me/${serperWaDigits}?text=${encodeURIComponent(
+                                                  staticPitch
+                                                )}`}
+                                                target="_blank"
+                                                rel="noopener noreferrer"
+                                                title={`WhatsApp +${serperWaDigits}`}
+                                                className="rounded p-0.5 text-emerald-600 hover:bg-emerald-50"
+                                              >
+                                                <MessageCircle className="h-3 w-3" />
+                                              </a>
+                                            )}
+                                            <button
+                                              type="button"
+                                              title="Promote Serper Phone to Primary"
+                                              disabled={
+                                                promotingSecondary[lead.id] ===
+                                                "serperPhone"
+                                              }
+                                              onClick={() =>
+                                                void handlePromoteSecondary(
+                                                  lead,
+                                                  "serperPhone"
                                                 )
                                               }
                                               className="rounded p-0.5 text-indigo-600 hover:bg-indigo-50 disabled:opacity-50"
@@ -2349,6 +2515,62 @@ export default function DashboardPage() {
                                               <Check className="h-2.5 w-2.5" />
                                             ) : null}
                                             Hunter
+                                          </button>
+                                        );
+                                      })()}
+
+                                      {(() => {
+                                        const hasSerper =
+                                          Boolean(lead.serperPhone) ||
+                                          Boolean(lead.serperEmail) ||
+                                          lead.secondaryEmailSource ===
+                                            "SERPER" ||
+                                          lead.secondaryPhoneSource ===
+                                            "SERPER";
+                                        const canRunSerper =
+                                          serperConfigured &&
+                                          (Boolean(lead.companyName?.trim()) ||
+                                            Boolean(lead.website?.trim()));
+                                        const loadingSerper =
+                                          enrichingProvider[lead.id] ===
+                                          "SERPER";
+                                        return (
+                                          <button
+                                            type="button"
+                                            disabled={
+                                              !canRunSerper || loadingSerper
+                                            }
+                                            title={
+                                              !serperConfigured
+                                                ? "Configure API key in Admin Panel"
+                                                : !lead.companyName?.trim() &&
+                                                  !lead.website?.trim()
+                                                ? "Requires company name or website"
+                                                : hasSerper
+                                                ? "Verified via Serper.dev (click to refresh)"
+                                                : "Lookup Indian SME phone & email via Serper.dev"
+                                            }
+                                            onClick={() =>
+                                              void handleEnrichProvider(
+                                                lead,
+                                                "SERPER"
+                                              )
+                                            }
+                                            className={cn(
+                                              "inline-flex items-center gap-0.5 rounded border px-1.5 py-0.5 text-[10px] font-semibold transition",
+                                              !canRunSerper
+                                                ? "cursor-not-allowed border-slate-200 bg-slate-100 text-slate-400"
+                                                : hasSerper
+                                                ? "border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
+                                                : "border-teal-200 bg-teal-50 text-teal-800 hover:bg-teal-100"
+                                            )}
+                                          >
+                                            {loadingSerper ? (
+                                              <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                                            ) : hasSerper ? (
+                                              <Check className="h-2.5 w-2.5" />
+                                            ) : null}
+                                            Serper
                                           </button>
                                         );
                                       })()}

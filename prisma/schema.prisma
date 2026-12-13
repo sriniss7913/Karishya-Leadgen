@@ -128,6 +128,8 @@ model CompanyLead {
   secondaryPhoneSource String?            @map("secondary_phone_source")
   hunterEmail         String?
   hunterPhone         String?
+  serperPhone         String?
+  serperEmail         String?
   signalHireRequestId String?             @map("signal_hire_request_id")
   lastEnrichedAt      DateTime?
   apifyDeepScanStatus ApifyDeepScanStatus @default(PENDING) @map("apify_deep_scan_status")
@@ -297,6 +299,7 @@ model PipelineConfig {
   contactOutApiKey                   String   @default("") @map("contact_out_api_key") @db.Text
   signalHireApiKey                   String   @default("") @map("signal_hire_api_key") @db.Text
   hunterApiKey                       String   @default("") @map("hunter_api_key") @db.Text
+  serperApiKey                       String?  @db.Text
   updatedBy                          String?  @map("updated_by")
   updatedAt                          DateTime @updatedAt @map("updated_at")
 }

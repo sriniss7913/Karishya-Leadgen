@@ -27,7 +27,9 @@ export async function PATCH(req: NextRequest, context: RouteContext) {
     body.field === "phone" ||
     body.field === "both" ||
     body.field === "hunterEmail" ||
-    body.field === "hunterPhone"
+    body.field === "hunterPhone" ||
+    body.field === "serperEmail" ||
+    body.field === "serperPhone"
       ? body.field
       : null;
 
@@ -35,7 +37,7 @@ export async function PATCH(req: NextRequest, context: RouteContext) {
     return NextResponse.json(
       {
         error:
-          'field must be "email", "phone", "both", "hunterEmail", or "hunterPhone".',
+          'field must be "email", "phone", "both", "hunterEmail", "hunterPhone", "serperEmail", or "serperPhone".',
       },
       { status: 400 }
     );
@@ -64,17 +66,27 @@ export async function PATCH(req: NextRequest, context: RouteContext) {
   const emailToPromote =
     field === "hunterEmail"
       ? lead.hunterEmail || null
+      : field === "serperEmail"
+      ? lead.serperEmail || null
       : targetDm?.secondaryEmail || lead.secondaryEmail || null;
   const phoneToPromote =
     field === "hunterPhone"
       ? lead.hunterPhone || null
+      : field === "serperPhone"
+      ? lead.serperPhone || null
       : targetDm?.secondaryPhone || lead.secondaryPhone || null;
 
   const shouldPromoteEmail =
-    (field === "email" || field === "both" || field === "hunterEmail") &&
+    (field === "email" ||
+      field === "both" ||
+      field === "hunterEmail" ||
+      field === "serperEmail") &&
     Boolean(emailToPromote);
   const shouldPromotePhone =
-    (field === "phone" || field === "both" || field === "hunterPhone") &&
+    (field === "phone" ||
+      field === "both" ||
+      field === "hunterPhone" ||
+      field === "serperPhone") &&
     Boolean(phoneToPromote);
 
   if (!shouldPromoteEmail && !shouldPromotePhone) {

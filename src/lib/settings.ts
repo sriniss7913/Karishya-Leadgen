@@ -29,9 +29,11 @@ export interface PipelineConfigDTO {
   contactOutConfigured?: boolean;
   signalHireConfigured?: boolean;
   hunterConfigured?: boolean;
+  serperConfigured?: boolean;
   contactOutApiKey?: string;
   signalHireApiKey?: string;
   hunterApiKey?: string;
+  serperApiKey?: string;
   updatedBy: string | null;
   updatedAt: string | null;
 }
@@ -53,6 +55,7 @@ export const DEFAULT_PIPELINE_CONFIG: PipelineConfigDTO = {
   contactOutConfigured: false,
   signalHireConfigured: false,
   hunterConfigured: false,
+  serperConfigured: false,
   updatedBy: null,
   updatedAt: null,
 };
@@ -110,6 +113,7 @@ export async function getPipelineConfig(): Promise<PipelineConfigDTO> {
         contactOutConfigured: Boolean(process.env.CONTACTOUT_API_KEY?.trim()),
         signalHireConfigured: Boolean(process.env.SIGNALHIRE_API_KEY?.trim()),
         hunterConfigured: Boolean(process.env.HUNTER_API_KEY?.trim()),
+        serperConfigured: Boolean(process.env.SERPER_API_KEY?.trim()),
       };
     }
     const contactOutKey =
@@ -118,6 +122,8 @@ export async function getPipelineConfig(): Promise<PipelineConfigDTO> {
       row.signalHireApiKey?.trim() || process.env.SIGNALHIRE_API_KEY?.trim() || "";
     const hunterKey =
       row.hunterApiKey?.trim() || process.env.HUNTER_API_KEY?.trim() || "";
+    const serperKey =
+      row.serperApiKey?.trim() || process.env.SERPER_API_KEY?.trim() || "";
     return {
       targetLeadsPerRun: clampPositiveInt(
         row.targetLeadsPerRun,
@@ -149,6 +155,7 @@ export async function getPipelineConfig(): Promise<PipelineConfigDTO> {
       contactOutConfigured: Boolean(contactOutKey),
       signalHireConfigured: Boolean(signalHireKey),
       hunterConfigured: Boolean(hunterKey),
+      serperConfigured: Boolean(serperKey),
       updatedBy: row.updatedBy ?? null,
       updatedAt: row.updatedAt ? row.updatedAt.toISOString() : null,
     };
@@ -159,6 +166,7 @@ export async function getPipelineConfig(): Promise<PipelineConfigDTO> {
       contactOutConfigured: Boolean(process.env.CONTACTOUT_API_KEY?.trim()),
       signalHireConfigured: Boolean(process.env.SIGNALHIRE_API_KEY?.trim()),
       hunterConfigured: Boolean(process.env.HUNTER_API_KEY?.trim()),
+      serperConfigured: Boolean(process.env.SERPER_API_KEY?.trim()),
     };
   }
 }
@@ -167,6 +175,7 @@ export async function getProviderApiKeys(): Promise<{
   contactOutApiKey: string;
   signalHireApiKey: string;
   hunterApiKey: string;
+  serperApiKey: string;
 }> {
   try {
     const row = await prisma.pipelineConfig.findUnique({
@@ -175,6 +184,7 @@ export async function getProviderApiKeys(): Promise<{
         contactOutApiKey: true,
         signalHireApiKey: true,
         hunterApiKey: true,
+        serperApiKey: true,
       },
     });
     return {
@@ -190,12 +200,17 @@ export async function getProviderApiKeys(): Promise<{
         row?.hunterApiKey?.trim() ||
         process.env.HUNTER_API_KEY?.trim() ||
         "",
+      serperApiKey:
+        row?.serperApiKey?.trim() ||
+        process.env.SERPER_API_KEY?.trim() ||
+        "",
     };
   } catch {
     return {
       contactOutApiKey: process.env.CONTACTOUT_API_KEY?.trim() || "",
       signalHireApiKey: process.env.SIGNALHIRE_API_KEY?.trim() || "",
       hunterApiKey: process.env.HUNTER_API_KEY?.trim() || "",
+      serperApiKey: process.env.SERPER_API_KEY?.trim() || "",
     };
   }
 }
@@ -212,6 +227,7 @@ export async function updatePipelineConfig(
     contactOutApiKey?: unknown;
     signalHireApiKey?: unknown;
     hunterApiKey?: unknown;
+    serperApiKey?: unknown;
   },
   adminEmail: string
 ): Promise<PipelineConfigDTO> {
@@ -260,6 +276,10 @@ export async function updatePipelineConfig(
     typeof input.hunterApiKey === "string" && input.hunterApiKey.trim()
       ? input.hunterApiKey.trim()
       : existingKeys.hunterApiKey;
+  const nextSerperKey =
+    typeof input.serperApiKey === "string" && input.serperApiKey.trim()
+      ? input.serperApiKey.trim()
+      : existingKeys.serperApiKey;
 
   const saved = await prisma.pipelineConfig.upsert({
     where: { id: GLOBAL_SETTINGS_ID },
@@ -282,6 +302,9 @@ export async function updatePipelineConfig(
       ...(typeof input.hunterApiKey === "string" && input.hunterApiKey.trim()
         ? { hunterApiKey: input.hunterApiKey.trim() }
         : {}),
+      ...(typeof input.serperApiKey === "string" && input.serperApiKey.trim()
+        ? { serperApiKey: input.serperApiKey.trim() }
+        : {}),
       updatedBy: adminEmail,
     },
     create: {
@@ -296,6 +319,7 @@ export async function updatePipelineConfig(
       contactOutApiKey: nextContactOutKey,
       signalHireApiKey: nextSignalHireKey,
       hunterApiKey: nextHunterKey,
+      serperApiKey: nextSerperKey || null,
       updatedBy: adminEmail,
     },
   });
@@ -316,6 +340,9 @@ export async function updatePipelineConfig(
     ),
     hunterConfigured: Boolean(
       saved.hunterApiKey?.trim() || process.env.HUNTER_API_KEY?.trim()
+    ),
+    serperConfigured: Boolean(
+      saved.serperApiKey?.trim() || process.env.SERPER_API_KEY?.trim()
     ),
     updatedBy: saved.updatedBy,
     updatedAt: saved.updatedAt.toISOString(),

@@ -30,6 +30,7 @@ interface PipelineConfigState {
   contactOutConfigured?: boolean;
   signalHireConfigured?: boolean;
   hunterConfigured?: boolean;
+  serperConfigured?: boolean;
   updatedBy: string | null;
   updatedAt: string | null;
 }
@@ -51,6 +52,7 @@ const DEFAULT_STATE: PipelineConfigState = {
   contactOutConfigured: false,
   signalHireConfigured: false,
   hunterConfigured: false,
+  serperConfigured: false,
   updatedBy: null,
   updatedAt: null,
 };
@@ -60,6 +62,7 @@ export function AdminPipelineConfigPanel() {
   const [contactOutKeyInput, setContactOutKeyInput] = useState("");
   const [signalHireKeyInput, setSignalHireKeyInput] = useState("");
   const [hunterKeyInput, setHunterKeyInput] = useState("");
+  const [serperKeyInput, setSerperKeyInput] = useState("");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<{
@@ -149,6 +152,9 @@ export function AdminPipelineConfigPanel() {
             ...(hunterKeyInput.trim()
               ? { hunterApiKey: hunterKeyInput.trim() }
               : {}),
+            ...(serperKeyInput.trim()
+              ? { serperApiKey: serperKeyInput.trim() }
+              : {}),
           },
         }),
       });
@@ -166,6 +172,7 @@ export function AdminPipelineConfigPanel() {
       setContactOutKeyInput("");
       setSignalHireKeyInput("");
       setHunterKeyInput("");
+      setSerperKeyInput("");
       setNotice({
         type: "success",
         text: `Saved pipeline limits: ${data.pipelineConfig?.targetLeadsPerRun ?? config.targetLeadsPerRun} net-new leads/run, ${data.pipelineConfig?.targetLeadsPerPortal ?? config.targetLeadsPerPortal}/portal.`,
@@ -474,7 +481,7 @@ export function AdminPipelineConfigPanel() {
             <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-600">
               On-Demand Verification Providers (Per-Lead Buttons)
             </h3>
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-4">
               <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-4 space-y-2">
                 <div className="flex items-center justify-between gap-2">
                   <label
@@ -569,6 +576,39 @@ export function AdminPipelineConfigPanel() {
                     config.hunterConfigured
                       ? "•••••••••••• (leave blank to keep existing)"
                       : "Paste Hunter.io API key..."
+                  }
+                  className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 focus:border-indigo-500 focus:outline-none"
+                />
+              </div>
+
+              <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-4 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="serper-api-key"
+                    className="text-xs font-semibold text-slate-900"
+                  >
+                    Serper.dev API Key
+                  </label>
+                  <span
+                    className={cn(
+                      "rounded-full px-2 py-0.5 text-[10px] font-semibold",
+                      config.serperConfigured
+                        ? "bg-emerald-100 text-emerald-800"
+                        : "bg-slate-200 text-slate-600"
+                    )}
+                  >
+                    {config.serperConfigured ? "Configured" : "Not Set"}
+                  </span>
+                </div>
+                <input
+                  id="serper-api-key"
+                  type="password"
+                  value={serperKeyInput}
+                  onChange={(e) => setSerperKeyInput(e.target.value)}
+                  placeholder={
+                    config.serperConfigured
+                      ? "•••••••••••• (leave blank to keep existing)"
+                      : "Paste Serper.dev API key..."
                   }
                   className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 focus:border-indigo-500 focus:outline-none"
                 />

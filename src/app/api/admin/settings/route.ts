@@ -53,6 +53,7 @@ export async function PATCH(req: NextRequest) {
         contactOutApiKey?: string;
         signalHireApiKey?: string;
         hunterApiKey?: string;
+        serperApiKey?: string;
       };
     };
     try {

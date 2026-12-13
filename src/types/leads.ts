@@ -112,6 +112,8 @@ export interface CompanyLeadDTO {
   secondaryPhoneSource?: string | null;
   hunterEmail?: string | null;
   hunterPhone?: string | null;
+  serperPhone?: string | null;
+  serperEmail?: string | null;
   signalHireRequestId?: string | null;
   lastEnrichedAt: string | null;
   apifyDeepScanStatus: ApifyDeepScanStatus;

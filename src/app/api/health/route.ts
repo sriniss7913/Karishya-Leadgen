@@ -41,6 +41,7 @@ export async function GET() {
     contactOutConfigured: Boolean(pipelineConfig.contactOutConfigured),
     signalHireConfigured: Boolean(pipelineConfig.signalHireConfigured),
     hunterConfigured: Boolean(pipelineConfig.hunterConfigured),
+    serperConfigured: Boolean(pipelineConfig.serperConfigured),
     redisConfigured,
     model: activeModel,
     pipelineConfig,

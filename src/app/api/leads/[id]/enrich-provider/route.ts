@@ -5,6 +5,7 @@ import { getProviderApiKeys } from "@/lib/settings";
 import { recordActivityLog, recordApiUsage, recordAppLog } from "@/lib/telemetry";
 import { enrichWithContactOut } from "@/services/contactOutService";
 import { enrichWithHunter } from "@/services/hunterService";
+import { enrichWithSerper } from "@/services/serperService";
 import { requestSignalHireLookup } from "@/services/signalHireService";
 
 export const dynamic = "force-dynamic";
@@ -32,13 +33,14 @@ export async function POST(req: NextRequest, context: RouteContext) {
   const provider =
     rawProvider === "CONTACTOUT" ||
     rawProvider === "SIGNALHIRE" ||
-    rawProvider === "HUNTER"
-      ? (rawProvider as "CONTACTOUT" | "SIGNALHIRE" | "HUNTER")
+    rawProvider === "HUNTER" ||
+    rawProvider === "SERPER"
+      ? (rawProvider as "CONTACTOUT" | "SIGNALHIRE" | "HUNTER" | "SERPER")
       : null;
 
   if (!provider) {
     return NextResponse.json(
-      { error: 'provider must be "CONTACTOUT", "SIGNALHIRE", or "HUNTER".' },
+      { error: 'provider must be "CONTACTOUT", "SIGNALHIRE", "HUNTER", or "SERPER".' },
       { status: 400 }
     );
   }
@@ -59,6 +61,12 @@ export async function POST(req: NextRequest, context: RouteContext) {
   if (provider === "HUNTER" && !keys.hunterApiKey) {
     return NextResponse.json(
       { error: "Hunter.io API key is not configured in Admin Panel." },
+      { status: 400 }
+    );
+  }
+  if (provider === "SERPER" && !keys.serperApiKey) {
+    return NextResponse.json(
+      { error: "Serper.dev API key is not configured in Admin Panel." },
       { status: 400 }
     );
   }
@@ -183,6 +191,145 @@ export async function POST(req: NextRequest, context: RouteContext) {
         errorMessage: msg,
         userId: auth.user.id,
       });
+      return NextResponse.json({ error: msg }, { status: 502 });
+    }
+  }
+
+  if (provider === "SERPER") {
+    const city =
+      lead.jobSignals[0]?.location?.split(",")[0]?.trim() || "India";
+    try {
+      const result = await enrichWithSerper({
+        apiKey: keys.serperApiKey,
+        companyName: lead.companyName,
+        city,
+        domain: lead.domain,
+        website: lead.website,
+      });
+
+      if (!result) {
+        await Promise.all([
+          recordApiUsage({
+            provider: "serper",
+            operation: "places_and_search",
+            modelOrActor: "serper_v1",
+            status: "SUCCESS",
+            unitsCount: 1,
+            durationMs: Date.now() - startedAt,
+            userId: auth.user.id,
+          }),
+          recordAppLog({
+            level: "INFO",
+            source: "serper",
+            message: `Serper.dev found no Indian phone or email for ${lead.companyName} (${city}).`,
+            metadata: { companyLeadId: lead.id, city },
+          }),
+        ]);
+        return NextResponse.json({
+          status: "not_found",
+          message: `Serper found no Indian phone or email for ${lead.companyName}.`,
+        });
+      }
+
+      await prisma.companyLead.update({
+        where: { id: lead.id },
+        data: {
+          ...(result.phone ? { serperPhone: result.phone } : {}),
+          ...(result.email ? { serperEmail: result.email } : {}),
+          ...(result.website && !lead.website
+            ? { website: result.website }
+            : {}),
+          ...(result.email && !lead.secondaryEmail
+            ? {
+                secondaryEmail: result.email,
+                secondaryEmailSource: "SERPER",
+              }
+            : {}),
+          ...(result.phone && !lead.secondaryPhone
+            ? {
+                secondaryPhone: result.phone,
+                secondaryPhoneSource: "SERPER",
+              }
+            : {}),
+          updatedByUserId: auth.user.id,
+        },
+      });
+
+      const updatedLead = await prisma.companyLead.findUnique({
+        where: { id: lead.id },
+        include: {
+          jobSignals: { orderBy: { discoveredAt: "desc" } },
+          decisionMakers: { orderBy: { createdAt: "asc" } },
+          outreachLogs: { orderBy: [{ stepNumber: "asc" }, { sentAt: "desc" }] },
+          createdByUser: { select: { id: true, fullName: true, email: true } },
+          updatedByUser: { select: { id: true, fullName: true, email: true } },
+        },
+      });
+
+      await Promise.all([
+        recordApiUsage({
+          provider: "serper",
+          operation: result.source,
+          modelOrActor: "serper_v1",
+          status: "SUCCESS",
+          unitsCount: 1,
+          durationMs: Date.now() - startedAt,
+          userId: auth.user.id,
+        }),
+        recordActivityLog({
+          userId: auth.user.id,
+          companyLeadId: lead.id,
+          action: "SERPER_ENRICH",
+          details: `${auth.user.email} enriched ${lead.companyName} via Serper.dev (${result.source}): phone=${
+            result.phone || "none"
+          }, email=${result.email || "none"}`,
+          metadata: {
+            provider: "SERPER",
+            source: result.source,
+            phone: result.phone,
+            email: result.email,
+          },
+        }),
+        recordAppLog({
+          level: "INFO",
+          source: "serper",
+          message: `Serper.dev enriched ${lead.companyName} (${result.source}): phone=${
+            result.phone || "none"
+          }, email=${result.email || "none"}`,
+          metadata: {
+            companyLeadId: lead.id,
+            phone: result.phone,
+            email: result.email,
+          },
+        }),
+      ]);
+
+      return NextResponse.json({
+        status: "completed",
+        serperPhone: result.phone,
+        serperEmail: result.email,
+        source: "SERPER",
+        lead: updatedLead,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      await Promise.all([
+        recordApiUsage({
+          provider: "serper",
+          operation: "places_and_search",
+          modelOrActor: "serper_v1",
+          status: "ERROR",
+          durationMs: Date.now() - startedAt,
+          errorMessage: msg,
+          userId: auth.user.id,
+        }),
+        recordAppLog({
+          level: "ERROR",
+          source: "serper",
+          message: `Serper.dev lookup failed for ${lead.companyName}: ${msg}`,
+          metadata: { companyLeadId: lead.id, error: msg },
+        }),
+      ]);
       return NextResponse.json({ error: msg }, { status: 502 });
     }
   }
