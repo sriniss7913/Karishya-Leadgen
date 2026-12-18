@@ -1,4 +1,5 @@
 import { GoogleGenAI, Type, type Schema } from "@google/genai";
+import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import {
   calculateLeadScore,
@@ -542,92 +543,144 @@ ${JSON.stringify(summaryPayload, null, 2)}`;
 
     let companyLeadId: string;
 
-    if (!existing) {
-      const created = await prisma.companyLead.create({
-        data: {
-          companyName: group.displayCompanyName,
-          normalizedName: norm,
-          website,
-          domain,
-          linkedinUrl: group.linkedinUrl,
-          industry: aiInfo?.industry ?? null,
-          industryDomain: resolvedDomain,
-          companySize:
-            aiInfo?.companySize ??
-            parsedSize.companySizeLabel ??
-            group.rawCompanySize ??
-            null,
-          employeeCount: parsedSize.employeeCount,
-          companySizeLabel: parsedSize.companySizeLabel,
-          isConsultancy: detectedConsultancy,
-          leadScore,
-          outreachPitch: "",
-          createdByUserId: params.triggeredByUserId ?? null,
-          updatedByUserId: params.triggeredByUserId ?? null,
-        },
-      });
-      companyLeadId = created.id;
-      companiesUpserted += 1;
-
-      await recordActivityLog({
-        userId: params.triggeredByUserId ?? null,
-        companyLeadId,
-        action: "LEAD_CREATED",
-        details: `Discovered ${group.displayCompanyName} (${resolvedDomain}) with ${group.jobs.length} job signal(s).`,
-        metadata: {
-          searchRunId: params.searchRunId,
-          industryDomain: resolvedDomain,
-        },
-      });
-    } else {
+    const updateExistingLead = async (target: {
+      id: string;
+      website: string | null;
+      domain: string | null;
+      linkedinUrl: string | null;
+      companySize: string | null;
+      employeeCount: number | null;
+      companySizeLabel: string | null;
+    }) => {
       await prisma.companyLead.update({
-        where: { id: existing.id },
+        where: { id: target.id },
         data: {
-          website: website ?? existing.website,
-          domain: domain ?? existing.domain,
-          linkedinUrl: group.linkedinUrl ?? existing.linkedinUrl,
+          website: website ?? target.website,
+          domain: domain ?? target.domain,
+          linkedinUrl: group.linkedinUrl ?? target.linkedinUrl,
           companySize:
-            existing.companySize ??
+            target.companySize ??
             aiInfo?.companySize ??
             parsedSize.companySizeLabel ??
             null,
-          employeeCount: existing.employeeCount ?? parsedSize.employeeCount,
+          employeeCount: target.employeeCount ?? parsedSize.employeeCount,
           companySizeLabel:
-            existing.companySizeLabel ?? parsedSize.companySizeLabel,
+            target.companySizeLabel ?? parsedSize.companySizeLabel,
           leadScore,
           ...(params.triggeredByUserId
             ? { updatedByUserId: params.triggeredByUserId }
             : {}),
         },
       });
+    };
+
+    if (!existing) {
+      try {
+        const created = await prisma.companyLead.create({
+          data: {
+            companyName: group.displayCompanyName,
+            normalizedName: norm,
+            website,
+            domain,
+            linkedinUrl: group.linkedinUrl,
+            industry: aiInfo?.industry ?? null,
+            industryDomain: resolvedDomain,
+            companySize:
+              aiInfo?.companySize ??
+              parsedSize.companySizeLabel ??
+              group.rawCompanySize ??
+              null,
+            employeeCount: parsedSize.employeeCount,
+            companySizeLabel: parsedSize.companySizeLabel,
+            isConsultancy: detectedConsultancy,
+            leadScore,
+            outreachPitch: "",
+            createdByUserId: params.triggeredByUserId ?? null,
+            updatedByUserId: params.triggeredByUserId ?? null,
+          },
+        });
+        companyLeadId = created.id;
+        companiesUpserted += 1;
+
+        await recordActivityLog({
+          userId: params.triggeredByUserId ?? null,
+          companyLeadId,
+          action: "LEAD_CREATED",
+          details: `Discovered ${group.displayCompanyName} (${resolvedDomain}) with ${group.jobs.length} job signal(s).`,
+          metadata: {
+            searchRunId: params.searchRunId,
+            industryDomain: resolvedDomain,
+          },
+        });
+      } catch (createErr) {
+        const isUniqueViolation =
+          createErr instanceof Prisma.PrismaClientKnownRequestError &&
+          createErr.code === "P2002";
+        if (!isUniqueViolation) {
+          throw createErr;
+        }
+        // Concurrent worker/run created this normalizedName during AI classification
+        const racedExisting = await prisma.companyLead.findUnique({
+          where: { normalizedName: norm },
+          select: {
+            id: true,
+            isBlacklisted: true,
+            website: true,
+            domain: true,
+            linkedinUrl: true,
+            companySize: true,
+            employeeCount: true,
+            companySizeLabel: true,
+          },
+        });
+        if (!racedExisting) {
+          throw createErr;
+        }
+        if (racedExisting.isBlacklisted) {
+          continue;
+        }
+        await updateExistingLead(racedExisting);
+        companyLeadId = racedExisting.id;
+      }
+    } else {
+      await updateExistingLead(existing);
       companyLeadId = existing.id;
     }
 
     for (const job of group.jobs) {
-      await prisma.jobSignal.upsert({
-        where: { jobUrl: job.jobUrl },
-        update: {
-          urgencySignals: job.urgencySignals,
-          postedTimeframe: job.postedTimeframe,
-          postedAt: job.postedAt,
-          salaryText: job.salaryText,
-          jobPosterName: job.jobPosterName,
-          jobPosterProfileUrl: job.jobPosterProfileUrl,
-        },
-        create: {
-          companyLeadId,
-          jobTitle: job.jobTitle,
-          location: job.location,
-          portalSource: job.portalSource,
-          jobUrl: job.jobUrl,
-          urgencySignals: job.urgencySignals,
-          postedTimeframe: job.postedTimeframe,
-          postedAt: job.postedAt,
-          salaryText: job.salaryText,
-          jobPosterName: job.jobPosterName,
-          jobPosterProfileUrl: job.jobPosterProfileUrl,
-        },
-      });
+      const jobUpdateData = {
+        urgencySignals: job.urgencySignals,
+        postedTimeframe: job.postedTimeframe,
+        postedAt: job.postedAt,
+        salaryText: job.salaryText,
+        jobPosterName: job.jobPosterName,
+        jobPosterProfileUrl: job.jobPosterProfileUrl,
+      };
+      try {
+        await prisma.jobSignal.upsert({
+          where: { jobUrl: job.jobUrl },
+          update: jobUpdateData,
+          create: {
+            companyLeadId,
+            jobTitle: job.jobTitle,
+            location: job.location,
+            portalSource: job.portalSource,
+            jobUrl: job.jobUrl,
+            ...jobUpdateData,
+          },
+        });
+      } catch (jobErr) {
+        const isUniqueViolation =
+          jobErr instanceof Prisma.PrismaClientKnownRequestError &&
+          jobErr.code === "P2002";
+        if (!isUniqueViolation) {
+          throw jobErr;
+        }
+        await prisma.jobSignal.update({
+          where: { jobUrl: job.jobUrl },
+          data: jobUpdateData,
+        });
+      }
 
       // Step 1 direct capture: save any recruiter name, verified LinkedIn, email, or phone already present in job payload
       const validPosterUrl = isValidDirectLinkedInProfileUrl(
