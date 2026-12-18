@@ -1,9 +1,15 @@
 import { NextRequest, NextResponse } from "next/server";
+import { PhoneRevealStatus } from "@prisma/client";
 import { guardApprovedUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { getProviderApiKeys } from "@/lib/settings";
 import { recordActivityLog, recordApiUsage, recordAppLog } from "@/lib/telemetry";
 import { enrichWithContactOut } from "@/services/contactOutService";
+import {
+  enrichWithGetProspect,
+  extractCleanCompanyDomain,
+  isNamedPerson,
+} from "@/services/getProspectService";
 import { enrichWithHunter } from "@/services/hunterService";
 import { enrichWithSerper } from "@/services/serperService";
 import { requestSignalHireLookup } from "@/services/signalHireService";
@@ -34,13 +40,22 @@ export async function POST(req: NextRequest, context: RouteContext) {
     rawProvider === "CONTACTOUT" ||
     rawProvider === "SIGNALHIRE" ||
     rawProvider === "HUNTER" ||
-    rawProvider === "SERPER"
-      ? (rawProvider as "CONTACTOUT" | "SIGNALHIRE" | "HUNTER" | "SERPER")
+    rawProvider === "SERPER" ||
+    rawProvider === "GETPROSPECT"
+      ? (rawProvider as
+          | "CONTACTOUT"
+          | "SIGNALHIRE"
+          | "HUNTER"
+          | "SERPER"
+          | "GETPROSPECT")
       : null;
 
   if (!provider) {
     return NextResponse.json(
-      { error: 'provider must be "CONTACTOUT", "SIGNALHIRE", "HUNTER", or "SERPER".' },
+      {
+        error:
+          'provider must be "CONTACTOUT", "SIGNALHIRE", "HUNTER", "SERPER", or "GETPROSPECT".',
+      },
       { status: 400 }
     );
   }
@@ -70,6 +85,12 @@ export async function POST(req: NextRequest, context: RouteContext) {
       { status: 400 }
     );
   }
+  if (provider === "GETPROSPECT" && !keys.getProspectApiKey) {
+    return NextResponse.json(
+      { error: "GetProspect API key is not configured in Admin Panel." },
+      { status: 400 }
+    );
+  }
 
   const lead = await prisma.companyLead.findUnique({
     where: { id },
@@ -89,6 +110,10 @@ export async function POST(req: NextRequest, context: RouteContext) {
       : "";
   const targetDm =
     (dmId ? lead.decisionMakers.find((d) => d.id === dmId) : null) ??
+    lead.decisionMakers.find(
+      (d) => Boolean(d.linkedinProfileUrl?.trim()) && isNamedPerson(d.fullName)
+    ) ??
+    lead.decisionMakers.find((d) => isNamedPerson(d.fullName)) ??
     lead.decisionMakers[0] ??
     null;
 
@@ -334,22 +359,218 @@ export async function POST(req: NextRequest, context: RouteContext) {
     }
   }
 
-  if (provider === "HUNTER") {
-    let normalizedDomain: string | undefined;
-    if (lead.website) {
-      try {
-        const u = new URL(
-          lead.website.startsWith("http") ? lead.website : `https://${lead.website}`
-        );
-        normalizedDomain = u.hostname.replace(/^www\./i, "").toLowerCase();
-      } catch {
-        normalizedDomain = lead.domain?.trim() || undefined;
+  if (provider === "GETPROSPECT") {
+    const cleanDomain = extractCleanCompanyDomain(lead.domain, lead.website);
+    const namedDmFullName = isNamedPerson(targetDm?.fullName)
+      ? targetDm.fullName.trim()
+      : null;
+
+    try {
+      const result = await enrichWithGetProspect({
+        apiKey: keys.getProspectApiKey,
+        companyName: lead.companyName,
+        domain: cleanDomain,
+        website: lead.website,
+        companyLinkedinUrl: lead.linkedinUrl,
+        fullName: namedDmFullName,
+        linkedinUrl: targetDm?.linkedinProfileUrl || null,
+      });
+
+      if (!result) {
+        await Promise.all([
+          recordApiUsage({
+            provider: "getprospect",
+            operation: "enrich_not_found",
+            modelOrActor: "getprospect_v2",
+            status: "SUCCESS",
+            unitsCount: 0,
+            durationMs: Date.now() - startedAt,
+            userId: auth.user.id,
+          }),
+          recordAppLog({
+            level: "INFO",
+            source: "getprospect",
+            message: `GetProspect found no email or phone for ${lead.companyName} (0 credits used).`,
+            metadata: { companyLeadId: lead.id, domain: cleanDomain },
+          }),
+        ]);
+        return NextResponse.json({
+          status: "not_found",
+          message:
+            "GetProspect found no verified email or phone for this company/decision-maker (0 credits used).",
+        });
       }
+
+      const gpFullName =
+        result.fullName ||
+        [result.firstName, result.lastName].filter(Boolean).join(" ").trim() ||
+        "Decision Maker";
+
+      await prisma.$transaction(async (tx) => {
+        if (targetDm) {
+          const targetWasPlaceholder = !isNamedPerson(targetDm.fullName);
+          await tx.decisionMaker.update({
+            where: { id: targetDm.id },
+            data: {
+              ...(targetWasPlaceholder && gpFullName !== "Decision Maker"
+                ? { fullName: gpFullName }
+                : {}),
+              ...(result.email ? { secondaryEmail: result.email } : {}),
+              ...(result.phone ? { secondaryPhone: result.phone } : {}),
+              ...(result.linkedinUrl && !targetDm.linkedinProfileUrl
+                ? { linkedinProfileUrl: result.linkedinUrl }
+                : {}),
+              ...(result.position &&
+              (!targetDm.designation ||
+                /job poster|hiring lead|hr \/ recruiting contact/i.test(
+                  targetDm.designation
+                ))
+                ? { designation: result.position }
+                : {}),
+              verificationSource: "GETPROSPECT",
+            },
+          });
+        } else if (result.email || result.phone) {
+          await tx.decisionMaker.create({
+            data: {
+              companyLeadId: lead.id,
+              fullName: gpFullName,
+              designation: result.position || "Decision Maker",
+              email: result.email,
+              emailStatus: result.email ? "verified" : null,
+              secondaryEmail: result.email,
+              ...(result.phone
+                ? {
+                    phoneOrWhatsapp: result.phone,
+                    secondaryPhone: result.phone,
+                    phoneSource: "GETPROSPECT",
+                    phoneRevealStatus: PhoneRevealStatus.REVEALED,
+                  }
+                : {}),
+              linkedinProfileUrl: result.linkedinUrl,
+              verificationSource: "GETPROSPECT",
+              confidenceNote: `GetProspect (${result.source})`,
+            },
+          });
+        }
+
+        await tx.companyLead.update({
+          where: { id: lead.id },
+          data: {
+            ...(result.email ? { getProspectEmail: result.email } : {}),
+            ...(result.phone ? { getProspectPhone: result.phone } : {}),
+            ...(result.resolvedDomain && !lead.domain
+              ? { domain: result.resolvedDomain }
+              : {}),
+            ...(result.email && !lead.secondaryEmail
+              ? {
+                  secondaryEmail: result.email,
+                  secondaryEmailSource: "GETPROSPECT",
+                }
+              : {}),
+            ...(result.phone && !lead.secondaryPhone
+              ? {
+                  secondaryPhone: result.phone,
+                  secondaryPhoneSource: "GETPROSPECT",
+                }
+              : {}),
+            updatedByUserId: auth.user.id,
+          },
+        });
+      });
+
+      const updatedLead = await prisma.companyLead.findUnique({
+        where: { id: lead.id },
+        include: {
+          jobSignals: { orderBy: { discoveredAt: "desc" } },
+          decisionMakers: { orderBy: { createdAt: "asc" } },
+          outreachLogs: { orderBy: [{ stepNumber: "asc" }, { sentAt: "desc" }] },
+          createdByUser: { select: { id: true, fullName: true, email: true } },
+          updatedByUser: { select: { id: true, fullName: true, email: true } },
+        },
+      });
+
+      await Promise.all([
+        recordApiUsage({
+          provider: "getprospect",
+          operation: result.source,
+          modelOrActor: "getprospect_v2",
+          status: "SUCCESS",
+          unitsCount: Math.max(1, result.creditsUsed),
+          durationMs: Date.now() - startedAt,
+          userId: auth.user.id,
+        }),
+        recordActivityLog({
+          userId: auth.user.id,
+          companyLeadId: lead.id,
+          action: "GETPROSPECT_ENRICH",
+          details: `${auth.user.email} enriched ${lead.companyName} via GetProspect (${result.source}): email=${
+            result.email || "none"
+          }, phone=${result.phone || "none"}`,
+          metadata: {
+            provider: "GETPROSPECT",
+            source: result.source,
+            email: result.email,
+            phone: result.phone,
+            creditsUsed: result.creditsUsed,
+          },
+        }),
+        recordAppLog({
+          level: "INFO",
+          source: "getprospect",
+          message: `GetProspect enriched ${lead.companyName} (${result.source}): email=${
+            result.email || "none"
+          }, phone=${result.phone || "none"}`,
+          metadata: {
+            companyLeadId: lead.id,
+            email: result.email,
+            phone: result.phone,
+            creditsUsed: result.creditsUsed,
+          },
+        }),
+      ]);
+
+      return NextResponse.json({
+        status: "completed",
+        getProspectEmail: result.email,
+        getProspectPhone: result.phone,
+        secondaryEmail: result.email,
+        secondaryPhone: result.phone,
+        source: "GETPROSPECT",
+        lead: updatedLead,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      await Promise.all([
+        recordApiUsage({
+          provider: "getprospect",
+          operation: "enrich",
+          modelOrActor: "getprospect_v2",
+          status: "ERROR",
+          durationMs: Date.now() - startedAt,
+          errorMessage: msg,
+          userId: auth.user.id,
+        }),
+        recordAppLog({
+          level: "ERROR",
+          source: "getprospect",
+          message: `GetProspect lookup failed for ${lead.companyName}: ${msg}`,
+          metadata: { companyLeadId: lead.id, error: msg },
+        }),
+      ]);
+      return NextResponse.json({ error: msg }, { status: 502 });
     }
+  }
+
+  if (provider === "HUNTER") {
+    const normalizedDomain =
+      extractCleanCompanyDomain(lead.domain, lead.website) ?? undefined;
+    const namedDmFullName = isNamedPerson(targetDm?.fullName)
+      ? targetDm.fullName.trim()
+      : null;
 
     const targetDesignation =
-      targetDm?.designation?.trim() ||
-      lead.jobSignals[0]?.jobTitle?.trim() ||
+      (namedDmFullName && targetDm?.designation?.trim()) ||
       "Founder / CEO / HR";
 
     try {
@@ -357,7 +578,7 @@ export async function POST(req: NextRequest, context: RouteContext) {
         apiKey: keys.hunterApiKey,
         companyName: lead.companyName,
         domain: normalizedDomain,
-        fullName: targetDm?.fullName || null,
+        fullName: namedDmFullName,
         targetDesignation,
       });
 

@@ -31,6 +31,7 @@ interface PipelineConfigState {
   signalHireConfigured?: boolean;
   hunterConfigured?: boolean;
   serperConfigured?: boolean;
+  getProspectConfigured?: boolean;
   updatedBy: string | null;
   updatedAt: string | null;
 }
@@ -53,6 +54,7 @@ const DEFAULT_STATE: PipelineConfigState = {
   signalHireConfigured: false,
   hunterConfigured: false,
   serperConfigured: false,
+  getProspectConfigured: false,
   updatedBy: null,
   updatedAt: null,
 };
@@ -63,6 +65,7 @@ export function AdminPipelineConfigPanel() {
   const [signalHireKeyInput, setSignalHireKeyInput] = useState("");
   const [hunterKeyInput, setHunterKeyInput] = useState("");
   const [serperKeyInput, setSerperKeyInput] = useState("");
+  const [getProspectKeyInput, setGetProspectKeyInput] = useState("");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<{
@@ -155,6 +158,9 @@ export function AdminPipelineConfigPanel() {
             ...(serperKeyInput.trim()
               ? { serperApiKey: serperKeyInput.trim() }
               : {}),
+            ...(getProspectKeyInput.trim()
+              ? { getProspectApiKey: getProspectKeyInput.trim() }
+              : {}),
           },
         }),
       });
@@ -173,6 +179,7 @@ export function AdminPipelineConfigPanel() {
       setSignalHireKeyInput("");
       setHunterKeyInput("");
       setSerperKeyInput("");
+      setGetProspectKeyInput("");
       setNotice({
         type: "success",
         text: `Saved pipeline limits: ${data.pipelineConfig?.targetLeadsPerRun ?? config.targetLeadsPerRun} net-new leads/run, ${data.pipelineConfig?.targetLeadsPerPortal ?? config.targetLeadsPerPortal}/portal.`,
@@ -481,7 +488,7 @@ export function AdminPipelineConfigPanel() {
             <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-600">
               On-Demand Verification Providers (Per-Lead Buttons)
             </h3>
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-4">
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
               <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-4 space-y-2">
                 <div className="flex items-center justify-between gap-2">
                   <label
@@ -609,6 +616,39 @@ export function AdminPipelineConfigPanel() {
                     config.serperConfigured
                       ? "•••••••••••• (leave blank to keep existing)"
                       : "Paste Serper.dev API key..."
+                  }
+                  className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 focus:border-indigo-500 focus:outline-none"
+                />
+              </div>
+
+              <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-4 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="getprospect-api-key"
+                    className="text-xs font-semibold text-slate-900"
+                  >
+                    GetProspect API Key
+                  </label>
+                  <span
+                    className={cn(
+                      "rounded-full px-2 py-0.5 text-[10px] font-semibold",
+                      config.getProspectConfigured
+                        ? "bg-emerald-100 text-emerald-800"
+                        : "bg-slate-200 text-slate-600"
+                    )}
+                  >
+                    {config.getProspectConfigured ? "Configured" : "Not Set"}
+                  </span>
+                </div>
+                <input
+                  id="getprospect-api-key"
+                  type="password"
+                  value={getProspectKeyInput}
+                  onChange={(e) => setGetProspectKeyInput(e.target.value)}
+                  placeholder={
+                    config.getProspectConfigured
+                      ? "•••••••••••• (leave blank to keep existing)"
+                      : "Paste GetProspect API key..."
                   }
                   className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 focus:border-indigo-500 focus:outline-none"
                 />

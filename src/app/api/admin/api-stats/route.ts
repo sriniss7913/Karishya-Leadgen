@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { authErrorResponse, requireAdmin } from "@/lib/auth";
+import { getProviderApiKeys } from "@/lib/settings";
 import type {
   ApiOperationBreakdownDTO,
   ApiProviderSummaryDTO,
@@ -26,6 +27,26 @@ const PROVIDER_META: Record<string, { label: string; isConfigured: () => boolean
   apollo: {
     label: "Apollo.io Enrichment",
     isConfigured: () => Boolean(process.env.APOLLO_API_KEY?.trim()),
+  },
+  getprospect: {
+    label: "GetProspect Enrichment",
+    isConfigured: () => Boolean(process.env.GETPROSPECT_API_KEY?.trim()),
+  },
+  hunter: {
+    label: "Hunter.io Enrichment",
+    isConfigured: () => Boolean(process.env.HUNTER_API_KEY?.trim()),
+  },
+  serper: {
+    label: "Serper.dev Search",
+    isConfigured: () => Boolean(process.env.SERPER_API_KEY?.trim()),
+  },
+  contactout: {
+    label: "ContactOut Enrichment",
+    isConfigured: () => Boolean(process.env.CONTACTOUT_API_KEY?.trim()),
+  },
+  signalhire: {
+    label: "SignalHire Enrichment",
+    isConfigured: () => Boolean(process.env.SIGNALHIRE_API_KEY?.trim()),
   },
   dns_mx: {
     label: "DNS MX Verification",
@@ -69,10 +90,13 @@ export async function GET(req: NextRequest) {
       ? { createdAt: { gte: start } }
       : {};
 
-    const events = await prisma.apiUsageEvent.findMany({
-      where,
-      orderBy: { createdAt: "desc" },
-    });
+    const [events, providerKeys] = await Promise.all([
+      prisma.apiUsageEvent.findMany({
+        where,
+        orderBy: { createdAt: "desc" },
+      }),
+      getProviderApiKeys(),
+    ]);
 
     let totalCalls = 0;
     let successCalls = 0;
@@ -196,6 +220,14 @@ export async function GET(req: NextRequest) {
       opMap.set(opKey, opBucket);
     }
 
+    const dbConfiguredByProvider: Record<string, boolean> = {
+      getprospect: Boolean(providerKeys.getProspectApiKey),
+      hunter: Boolean(providerKeys.hunterApiKey),
+      serper: Boolean(providerKeys.serperApiKey),
+      contactout: Boolean(providerKeys.contactOutApiKey),
+      signalhire: Boolean(providerKeys.signalHireApiKey),
+    };
+
     const providers: ApiProviderSummaryDTO[] = Array.from(
       providerMap.entries()
     ).map(([provider, b]) => {
@@ -206,7 +238,7 @@ export async function GET(req: NextRequest) {
       return {
         provider,
         label: meta.label,
-        configured: meta.isConfigured(),
+        configured: Boolean(dbConfiguredByProvider[provider] ?? meta.isConfigured()),
         totalCalls: b.totalCalls,
         successCalls: b.successCalls,
         errorCalls: b.errorCalls,

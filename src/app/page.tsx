@@ -94,8 +94,12 @@ export default function DashboardPage() {
   const [signalHireConfigured, setSignalHireConfigured] = useState(false);
   const [hunterConfigured, setHunterConfigured] = useState(false);
   const [serperConfigured, setSerperConfigured] = useState(false);
+  const [getProspectConfigured, setGetProspectConfigured] = useState(false);
   const [enrichingProvider, setEnrichingProvider] = useState<
-    Record<string, "CONTACTOUT" | "SIGNALHIRE" | "HUNTER" | "SERPER" | null>
+    Record<
+      string,
+      "CONTACTOUT" | "SIGNALHIRE" | "HUNTER" | "SERPER" | "GETPROSPECT" | null
+    >
   >({});
   const [pendingSignalHireIds, setPendingSignalHireIds] = useState<
     Record<string, boolean>
@@ -112,6 +116,8 @@ export default function DashboardPage() {
       | "hunterPhone"
       | "serperEmail"
       | "serperPhone"
+      | "getProspectEmail"
+      | "getProspectPhone"
       | null
     >
   >({});
@@ -186,6 +192,7 @@ export default function DashboardPage() {
       setSignalHireConfigured(Boolean(data.signalHireConfigured));
       setHunterConfigured(Boolean(data.hunterConfigured));
       setSerperConfigured(Boolean(data.serperConfigured));
+      setGetProspectConfigured(Boolean(data.getProspectConfigured));
       if (data.model) {
         setSelectedModel(resolveGeminiModel(data.model));
       }
@@ -686,7 +693,7 @@ export default function DashboardPage() {
 
   const handleEnrichProvider = async (
     lead: CompanyLeadDTO,
-    provider: "CONTACTOUT" | "SIGNALHIRE" | "HUNTER" | "SERPER"
+    provider: "CONTACTOUT" | "SIGNALHIRE" | "HUNTER" | "SERPER" | "GETPROSPECT"
   ) => {
     setEnrichingProvider((prev) => ({ ...prev, [lead.id]: provider }));
     setDbError(null);
@@ -703,6 +710,35 @@ export default function DashboardPage() {
         setDbError(errText);
         setErrorToast(errText);
         return;
+      }
+
+      if (provider === "GETPROSPECT") {
+        if (data.status === "not_found") {
+          setRestoredToast(
+            data.message ||
+              `GetProspect found no email or phone for ${lead.companyName} (0 credits used).`
+          );
+          return;
+        }
+        if (data.lead) {
+          const updated = data.lead as CompanyLeadDTO;
+          setLeads((prev) =>
+            prev.map((l) => (l.id === updated.id ? updated : l))
+          );
+          setSelectedLead((prev) =>
+            prev?.id === updated.id ? updated : prev
+          );
+          setRestoredToast(
+            `GetProspect enriched ${lead.companyName}${
+              updated.getProspectEmail || updated.getProspectPhone
+                ? ` (${[updated.getProspectEmail, updated.getProspectPhone]
+                    .filter(Boolean)
+                    .join(" · ")})`
+                : ""
+            }.`
+          );
+          return;
+        }
       }
 
       if (provider === "SERPER") {
@@ -861,6 +897,8 @@ export default function DashboardPage() {
       | "hunterPhone"
       | "serperEmail"
       | "serperPhone"
+      | "getProspectEmail"
+      | "getProspectPhone"
   ) => {
     setPromotingSecondary((prev) => ({ ...prev, [lead.id]: field }));
     try {
@@ -1824,6 +1862,10 @@ export default function DashboardPage() {
                                   const hunterPhone = lead.hunterPhone || null;
                                   const serperEmail = lead.serperEmail || null;
                                   const serperPhone = lead.serperPhone || null;
+                                  const getProspectEmail =
+                                    lead.getProspectEmail || null;
+                                  const getProspectPhone =
+                                    lead.getProspectPhone || null;
                                   const showSecEmail =
                                     Boolean(secEmail) &&
                                     !(
@@ -1833,6 +1875,10 @@ export default function DashboardPage() {
                                     !(
                                       secEmail === serperEmail &&
                                       secEmailSource === "SERPER"
+                                    ) &&
+                                    !(
+                                      secEmail === getProspectEmail &&
+                                      secEmailSource === "GETPROSPECT"
                                     );
                                   const showSecPhone =
                                     Boolean(secPhone) &&
@@ -1843,6 +1889,10 @@ export default function DashboardPage() {
                                     !(
                                       secPhone === serperPhone &&
                                       secPhoneSource === "SERPER"
+                                    ) &&
+                                    !(
+                                      secPhone === getProspectPhone &&
+                                      secPhoneSource === "GETPROSPECT"
                                     );
                                   if (
                                     !showSecEmail &&
@@ -1850,7 +1900,9 @@ export default function DashboardPage() {
                                     !hunterEmail &&
                                     !hunterPhone &&
                                     !serperEmail &&
-                                    !serperPhone
+                                    !serperPhone &&
+                                    !getProspectEmail &&
+                                    !getProspectPhone
                                   ) {
                                     return null;
                                   }
@@ -1862,6 +1914,9 @@ export default function DashboardPage() {
                                     : "";
                                   const serperWaDigits = serperPhone
                                     ? formatWhatsAppNumber(serperPhone)
+                                    : "";
+                                  const getProspectWaDigits = getProspectPhone
+                                    ? formatWhatsAppNumber(getProspectPhone)
                                     : "";
 
                                   return (
@@ -2182,6 +2237,117 @@ export default function DashboardPage() {
                                                 void handlePromoteSecondary(
                                                   lead,
                                                   "serperPhone"
+                                                )
+                                              }
+                                              className="rounded p-0.5 text-indigo-600 hover:bg-indigo-50 disabled:opacity-50"
+                                            >
+                                              <ArrowUpRight className="h-3 w-3" />
+                                            </button>
+                                          </div>
+                                        </div>
+                                      )}
+
+                                      {getProspectEmail && (
+                                        <div className="flex items-center justify-between gap-1 text-[10px]">
+                                          <div className="flex min-w-0 items-center gap-1">
+                                            <span className="shrink-0 rounded bg-cyan-100 px-1 py-0.2 font-semibold text-cyan-800">
+                                              GetProspect
+                                            </span>
+                                            <span className="truncate font-mono text-slate-700">
+                                              {getProspectEmail}
+                                            </span>
+                                          </div>
+                                          <div className="flex shrink-0 items-center gap-0.5">
+                                            <button
+                                              type="button"
+                                              title="Copy GetProspect email"
+                                              onClick={() =>
+                                                void handleCopyText(
+                                                  getProspectEmail
+                                                )
+                                              }
+                                              className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                                            >
+                                              {copiedText ===
+                                              getProspectEmail ? (
+                                                <Check className="h-3 w-3 text-emerald-600" />
+                                              ) : (
+                                                <Copy className="h-3 w-3" />
+                                              )}
+                                            </button>
+                                            <button
+                                              type="button"
+                                              title="Promote GetProspect Email to Primary"
+                                              disabled={
+                                                promotingSecondary[lead.id] ===
+                                                "getProspectEmail"
+                                              }
+                                              onClick={() =>
+                                                void handlePromoteSecondary(
+                                                  lead,
+                                                  "getProspectEmail"
+                                                )
+                                              }
+                                              className="rounded p-0.5 text-indigo-600 hover:bg-indigo-50 disabled:opacity-50"
+                                            >
+                                              <ArrowUpRight className="h-3 w-3" />
+                                            </button>
+                                          </div>
+                                        </div>
+                                      )}
+
+                                      {getProspectPhone && (
+                                        <div className="flex items-center justify-between gap-1 text-[10px]">
+                                          <div className="flex min-w-0 items-center gap-1">
+                                            <span className="shrink-0 rounded bg-cyan-100 px-1 py-0.2 font-semibold text-cyan-800">
+                                              GetProspect
+                                            </span>
+                                            <span className="truncate font-mono font-semibold text-emerald-800">
+                                              {getProspectPhone}
+                                            </span>
+                                          </div>
+                                          <div className="flex shrink-0 items-center gap-0.5">
+                                            <button
+                                              type="button"
+                                              title="Copy GetProspect phone"
+                                              onClick={() =>
+                                                void handleCopyText(
+                                                  getProspectPhone
+                                                )
+                                              }
+                                              className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                                            >
+                                              {copiedText ===
+                                              getProspectPhone ? (
+                                                <Check className="h-3 w-3 text-emerald-600" />
+                                              ) : (
+                                                <Copy className="h-3 w-3" />
+                                              )}
+                                            </button>
+                                            {getProspectWaDigits && (
+                                              <a
+                                                href={`https://wa.me/${getProspectWaDigits}?text=${encodeURIComponent(
+                                                  staticPitch
+                                                )}`}
+                                                target="_blank"
+                                                rel="noopener noreferrer"
+                                                title={`WhatsApp +${getProspectWaDigits}`}
+                                                className="rounded p-0.5 text-emerald-600 hover:bg-emerald-50"
+                                              >
+                                                <MessageCircle className="h-3 w-3" />
+                                              </a>
+                                            )}
+                                            <button
+                                              type="button"
+                                              title="Promote GetProspect Phone to Primary"
+                                              disabled={
+                                                promotingSecondary[lead.id] ===
+                                                "getProspectPhone"
+                                              }
+                                              onClick={() =>
+                                                void handlePromoteSecondary(
+                                                  lead,
+                                                  "getProspectPhone"
                                                 )
                                               }
                                               className="rounded p-0.5 text-indigo-600 hover:bg-indigo-50 disabled:opacity-50"
@@ -2571,6 +2737,64 @@ export default function DashboardPage() {
                                               <Check className="h-2.5 w-2.5" />
                                             ) : null}
                                             Serper
+                                          </button>
+                                        );
+                                      })()}
+
+                                      {(() => {
+                                        const hasGetProspect =
+                                          Boolean(lead.getProspectEmail) ||
+                                          Boolean(lead.getProspectPhone) ||
+                                          lead.secondaryEmailSource ===
+                                            "GETPROSPECT" ||
+                                          lead.secondaryPhoneSource ===
+                                            "GETPROSPECT";
+                                        const canRunGetProspect =
+                                          getProspectConfigured &&
+                                          (Boolean(lead.companyName?.trim()) ||
+                                            Boolean(lead.website?.trim()) ||
+                                            Boolean(lead.domain?.trim()));
+                                        const loadingGp =
+                                          enrichingProvider[lead.id] ===
+                                          "GETPROSPECT";
+                                        return (
+                                          <button
+                                            type="button"
+                                            disabled={
+                                              !canRunGetProspect || loadingGp
+                                            }
+                                            title={
+                                              !getProspectConfigured
+                                                ? "Configure API key in Admin Panel"
+                                                : !lead.companyName?.trim() &&
+                                                  !lead.website?.trim() &&
+                                                  !lead.domain?.trim()
+                                                ? "Requires company name, domain, or website"
+                                                : hasGetProspect
+                                                ? "Verified via GetProspect (click to refresh)"
+                                                : "Lookup decision-maker email & phone via GetProspect"
+                                            }
+                                            onClick={() =>
+                                              void handleEnrichProvider(
+                                                lead,
+                                                "GETPROSPECT"
+                                              )
+                                            }
+                                            className={cn(
+                                              "inline-flex items-center gap-0.5 rounded border px-1.5 py-0.5 text-[10px] font-semibold transition",
+                                              !canRunGetProspect
+                                                ? "cursor-not-allowed border-slate-200 bg-slate-100 text-slate-400"
+                                                : hasGetProspect
+                                                ? "border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
+                                                : "border-cyan-200 bg-cyan-50 text-cyan-800 hover:bg-cyan-100"
+                                            )}
+                                          >
+                                            {loadingGp ? (
+                                              <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                                            ) : hasGetProspect ? (
+                                              <Check className="h-2.5 w-2.5" />
+                                            ) : null}
+                                            GetProspect
                                           </button>
                                         );
                                       })()}

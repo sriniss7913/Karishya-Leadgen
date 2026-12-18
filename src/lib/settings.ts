@@ -30,10 +30,12 @@ export interface PipelineConfigDTO {
   signalHireConfigured?: boolean;
   hunterConfigured?: boolean;
   serperConfigured?: boolean;
+  getProspectConfigured?: boolean;
   contactOutApiKey?: string;
   signalHireApiKey?: string;
   hunterApiKey?: string;
   serperApiKey?: string;
+  getProspectApiKey?: string;
   updatedBy: string | null;
   updatedAt: string | null;
 }
@@ -56,6 +58,7 @@ export const DEFAULT_PIPELINE_CONFIG: PipelineConfigDTO = {
   signalHireConfigured: false,
   hunterConfigured: false,
   serperConfigured: false,
+  getProspectConfigured: false,
   updatedBy: null,
   updatedAt: null,
 };
@@ -114,6 +117,7 @@ export async function getPipelineConfig(): Promise<PipelineConfigDTO> {
         signalHireConfigured: Boolean(process.env.SIGNALHIRE_API_KEY?.trim()),
         hunterConfigured: Boolean(process.env.HUNTER_API_KEY?.trim()),
         serperConfigured: Boolean(process.env.SERPER_API_KEY?.trim()),
+        getProspectConfigured: Boolean(process.env.GETPROSPECT_API_KEY?.trim()),
       };
     }
     const contactOutKey =
@@ -124,6 +128,8 @@ export async function getPipelineConfig(): Promise<PipelineConfigDTO> {
       row.hunterApiKey?.trim() || process.env.HUNTER_API_KEY?.trim() || "";
     const serperKey =
       row.serperApiKey?.trim() || process.env.SERPER_API_KEY?.trim() || "";
+    const getProspectKey =
+      row.getProspectApiKey?.trim() || process.env.GETPROSPECT_API_KEY?.trim() || "";
     return {
       targetLeadsPerRun: clampPositiveInt(
         row.targetLeadsPerRun,
@@ -156,6 +162,7 @@ export async function getPipelineConfig(): Promise<PipelineConfigDTO> {
       signalHireConfigured: Boolean(signalHireKey),
       hunterConfigured: Boolean(hunterKey),
       serperConfigured: Boolean(serperKey),
+      getProspectConfigured: Boolean(getProspectKey),
       updatedBy: row.updatedBy ?? null,
       updatedAt: row.updatedAt ? row.updatedAt.toISOString() : null,
     };
@@ -167,6 +174,7 @@ export async function getPipelineConfig(): Promise<PipelineConfigDTO> {
       signalHireConfigured: Boolean(process.env.SIGNALHIRE_API_KEY?.trim()),
       hunterConfigured: Boolean(process.env.HUNTER_API_KEY?.trim()),
       serperConfigured: Boolean(process.env.SERPER_API_KEY?.trim()),
+      getProspectConfigured: Boolean(process.env.GETPROSPECT_API_KEY?.trim()),
     };
   }
 }
@@ -176,6 +184,7 @@ export async function getProviderApiKeys(): Promise<{
   signalHireApiKey: string;
   hunterApiKey: string;
   serperApiKey: string;
+  getProspectApiKey: string;
 }> {
   try {
     const row = await prisma.pipelineConfig.findUnique({
@@ -185,6 +194,7 @@ export async function getProviderApiKeys(): Promise<{
         signalHireApiKey: true,
         hunterApiKey: true,
         serperApiKey: true,
+        getProspectApiKey: true,
       },
     });
     return {
@@ -204,6 +214,10 @@ export async function getProviderApiKeys(): Promise<{
         row?.serperApiKey?.trim() ||
         process.env.SERPER_API_KEY?.trim() ||
         "",
+      getProspectApiKey:
+        row?.getProspectApiKey?.trim() ||
+        process.env.GETPROSPECT_API_KEY?.trim() ||
+        "",
     };
   } catch {
     return {
@@ -211,6 +225,7 @@ export async function getProviderApiKeys(): Promise<{
       signalHireApiKey: process.env.SIGNALHIRE_API_KEY?.trim() || "",
       hunterApiKey: process.env.HUNTER_API_KEY?.trim() || "",
       serperApiKey: process.env.SERPER_API_KEY?.trim() || "",
+      getProspectApiKey: process.env.GETPROSPECT_API_KEY?.trim() || "",
     };
   }
 }
@@ -228,6 +243,7 @@ export async function updatePipelineConfig(
     signalHireApiKey?: unknown;
     hunterApiKey?: unknown;
     serperApiKey?: unknown;
+    getProspectApiKey?: unknown;
   },
   adminEmail: string
 ): Promise<PipelineConfigDTO> {
@@ -280,6 +296,10 @@ export async function updatePipelineConfig(
     typeof input.serperApiKey === "string" && input.serperApiKey.trim()
       ? input.serperApiKey.trim()
       : existingKeys.serperApiKey;
+  const nextGetProspectKey =
+    typeof input.getProspectApiKey === "string" && input.getProspectApiKey.trim()
+      ? input.getProspectApiKey.trim()
+      : existingKeys.getProspectApiKey;
 
   const saved = await prisma.pipelineConfig.upsert({
     where: { id: GLOBAL_SETTINGS_ID },
@@ -305,6 +325,10 @@ export async function updatePipelineConfig(
       ...(typeof input.serperApiKey === "string" && input.serperApiKey.trim()
         ? { serperApiKey: input.serperApiKey.trim() }
         : {}),
+      ...(typeof input.getProspectApiKey === "string" &&
+      input.getProspectApiKey.trim()
+        ? { getProspectApiKey: input.getProspectApiKey.trim() }
+        : {}),
       updatedBy: adminEmail,
     },
     create: {
@@ -320,6 +344,7 @@ export async function updatePipelineConfig(
       signalHireApiKey: nextSignalHireKey,
       hunterApiKey: nextHunterKey,
       serperApiKey: nextSerperKey || null,
+      getProspectApiKey: nextGetProspectKey || null,
       updatedBy: adminEmail,
     },
   });
@@ -343,6 +368,9 @@ export async function updatePipelineConfig(
     ),
     serperConfigured: Boolean(
       saved.serperApiKey?.trim() || process.env.SERPER_API_KEY?.trim()
+    ),
+    getProspectConfigured: Boolean(
+      saved.getProspectApiKey?.trim() || process.env.GETPROSPECT_API_KEY?.trim()
     ),
     updatedBy: saved.updatedBy,
     updatedAt: saved.updatedAt.toISOString(),

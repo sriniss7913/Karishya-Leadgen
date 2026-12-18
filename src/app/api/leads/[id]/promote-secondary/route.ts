@@ -29,7 +29,9 @@ export async function PATCH(req: NextRequest, context: RouteContext) {
     body.field === "hunterEmail" ||
     body.field === "hunterPhone" ||
     body.field === "serperEmail" ||
-    body.field === "serperPhone"
+    body.field === "serperPhone" ||
+    body.field === "getProspectEmail" ||
+    body.field === "getProspectPhone"
       ? body.field
       : null;
 
@@ -37,7 +39,7 @@ export async function PATCH(req: NextRequest, context: RouteContext) {
     return NextResponse.json(
       {
         error:
-          'field must be "email", "phone", "both", "hunterEmail", "hunterPhone", "serperEmail", or "serperPhone".',
+          'field must be "email", "phone", "both", "hunterEmail", "hunterPhone", "serperEmail", "serperPhone", "getProspectEmail", or "getProspectPhone".',
       },
       { status: 400 }
     );
@@ -68,25 +70,42 @@ export async function PATCH(req: NextRequest, context: RouteContext) {
       ? lead.hunterEmail || null
       : field === "serperEmail"
       ? lead.serperEmail || null
+      : field === "getProspectEmail"
+      ? lead.getProspectEmail || null
       : targetDm?.secondaryEmail || lead.secondaryEmail || null;
   const phoneToPromote =
     field === "hunterPhone"
       ? lead.hunterPhone || null
       : field === "serperPhone"
       ? lead.serperPhone || null
+      : field === "getProspectPhone"
+      ? lead.getProspectPhone || null
       : targetDm?.secondaryPhone || lead.secondaryPhone || null;
+
+  const promotedPhoneSource =
+    field === "hunterPhone"
+      ? "HUNTER"
+      : field === "serperPhone"
+      ? "SERPER"
+      : field === "getProspectPhone"
+      ? "GETPROSPECT"
+      : lead.secondaryPhoneSource ||
+        targetDm?.verificationSource ||
+        "VERIFIED_SECONDARY";
 
   const shouldPromoteEmail =
     (field === "email" ||
       field === "both" ||
       field === "hunterEmail" ||
-      field === "serperEmail") &&
+      field === "serperEmail" ||
+      field === "getProspectEmail") &&
     Boolean(emailToPromote);
   const shouldPromotePhone =
     (field === "phone" ||
       field === "both" ||
       field === "hunterPhone" ||
-      field === "serperPhone") &&
+      field === "serperPhone" ||
+      field === "getProspectPhone") &&
     Boolean(phoneToPromote);
 
   if (!shouldPromoteEmail && !shouldPromotePhone) {
@@ -107,10 +126,7 @@ export async function PATCH(req: NextRequest, context: RouteContext) {
           ...(shouldPromotePhone
             ? {
                 phoneOrWhatsapp: phoneToPromote,
-                phoneSource:
-                  lead.secondaryPhoneSource ||
-                  targetDm.verificationSource ||
-                  "VERIFIED_SECONDARY",
+                phoneSource: promotedPhoneSource,
                 phoneRevealStatus: PhoneRevealStatus.REVEALED,
               }
             : {}),
@@ -125,9 +141,7 @@ export async function PATCH(req: NextRequest, context: RouteContext) {
           email: shouldPromoteEmail ? emailToPromote : null,
           emailStatus: shouldPromoteEmail ? "verified" : null,
           phoneOrWhatsapp: shouldPromotePhone ? phoneToPromote : null,
-          phoneSource: shouldPromotePhone
-            ? lead.secondaryPhoneSource || "VERIFIED_SECONDARY"
-            : null,
+          phoneSource: shouldPromotePhone ? promotedPhoneSource : null,
           phoneRevealStatus: shouldPromotePhone
             ? PhoneRevealStatus.REVEALED
             : PhoneRevealStatus.NOT_REQUESTED,

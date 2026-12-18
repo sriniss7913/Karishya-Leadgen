@@ -54,6 +54,7 @@ export async function PATCH(req: NextRequest) {
         signalHireApiKey?: string;
         hunterApiKey?: string;
         serperApiKey?: string;
+        getProspectApiKey?: string;
       };
     };
     try {

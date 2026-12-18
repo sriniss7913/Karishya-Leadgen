@@ -18,6 +18,7 @@ export interface RecordApiUsageParams {
     | "signalhire"
     | "hunter"
     | "serper"
+    | "getprospect"
     | "dns_mx"
     | "ats_webhook";
   operation: string;
