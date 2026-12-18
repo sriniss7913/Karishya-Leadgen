@@ -567,7 +567,7 @@ export async function enrichWithGetProspect(params: {
         filters,
         enrich_email: false,
         enrich_phone: false,
-        per_page: 10,
+        per_page: 25,
         page: 1,
       });
       return Array.isArray(searchRes.data?.items) ? searchRes.data.items : [];
