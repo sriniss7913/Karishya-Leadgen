@@ -18,6 +18,7 @@ import {
 import { isCompanyAllowedBySizeTiers } from "@/lib/companySizeTiers";
 import {
   DEFAULT_PIPELINE_CONFIG,
+  getProviderApiKeys,
   type PerActorRawLimitMap,
 } from "@/lib/settings";
 import { PORTAL_OPTIONS, formatInrFromUsd } from "@/lib/utils";
@@ -641,7 +642,7 @@ function buildNaukriInputs(
 export async function extractJobsViaApify(
   params: ApifyExtractionParams
 ): Promise<ApifyExtractionResult> {
-  const token = process.env.APIFY_API_TOKEN?.trim();
+  const { apifyApiToken: token } = await getProviderApiKeys();
   if (!token) {
     await appendRunLog(params.searchRunId, {
       level: "WARN",

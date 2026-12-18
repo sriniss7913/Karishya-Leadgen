@@ -14,6 +14,7 @@ import {
 
 export { normalizeIndianPhone };
 import { formatInrFromUsd } from "@/lib/utils";
+import { getProviderApiKeys } from "@/lib/settings";
 import { recordApiUsage, recordAppLog } from "@/lib/telemetry";
 import { groundCompanyContactsWithGemini } from "@/services/geminiService";
 import { appendRunLog } from "@/services/runLogger";
@@ -912,7 +913,7 @@ export async function runGoogleMapsPhoneFallbackBatch(params: {
     return { checkedCount: 0, phonesUpdated: 0 };
   }
 
-  const apifyToken = process.env.APIFY_API_TOKEN?.trim();
+  const { apifyApiToken: apifyToken } = await getProviderApiKeys();
   if (!apifyToken) {
     await appendRunLog(params.searchRunId, {
       level: "WARN",
@@ -1225,7 +1226,7 @@ export async function runTier2ApifyProfileEnrichment(
 
   const companyLinkedinUrl = normalizeCompanyLinkedinUrl(lead.linkedinUrl);
 
-  const apifyToken = process.env.APIFY_API_TOKEN?.trim();
+  const { apifyApiToken: apifyToken } = await getProviderApiKeys();
   if (!apifyToken) {
     const reason = "APIFY_API_TOKEN is not configured.";
     await appendRunLog(searchRunId, {

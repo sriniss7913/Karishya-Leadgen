@@ -14,7 +14,7 @@ export async function GET() {
   const geminiConfigured = Boolean(
     apiKey && apiKey !== "your-gemini-api-key-here"
   );
-  const apifyConfigured = Boolean(process.env.APIFY_API_TOKEN?.trim());
+  const apifyEnvConfigured = Boolean(process.env.APIFY_API_TOKEN?.trim());
   const apolloConfigured = Boolean(process.env.APOLLO_API_KEY?.trim());
   const redisConfigured = Boolean(process.env.REDIS_URL?.trim());
 
@@ -36,7 +36,7 @@ export async function GET() {
     ok: databaseConnected,
     databaseConnected,
     geminiConfigured,
-    apifyConfigured,
+    apifyConfigured: Boolean(pipelineConfig.apifyConfigured || apifyEnvConfigured),
     apolloConfigured,
     contactOutConfigured: Boolean(pipelineConfig.contactOutConfigured),
     signalHireConfigured: Boolean(pipelineConfig.signalHireConfigured),

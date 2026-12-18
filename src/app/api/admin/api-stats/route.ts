@@ -221,6 +221,7 @@ export async function GET(req: NextRequest) {
     }
 
     const dbConfiguredByProvider: Record<string, boolean> = {
+      apify: Boolean(providerKeys.apifyApiToken),
       getprospect: Boolean(providerKeys.getProspectApiKey),
       hunter: Boolean(providerKeys.hunterApiKey),
       serper: Boolean(providerKeys.serperApiKey),

@@ -27,6 +27,7 @@ interface PipelineConfigState {
   googleMapsMaxLookupsPerRun: number;
   enableHarvestDecisionMakerFallback: boolean;
   harvestMaxCompaniesPerRun: number;
+  apifyConfigured?: boolean;
   contactOutConfigured?: boolean;
   signalHireConfigured?: boolean;
   hunterConfigured?: boolean;
@@ -50,6 +51,7 @@ const DEFAULT_STATE: PipelineConfigState = {
   googleMapsMaxLookupsPerRun: 15,
   enableHarvestDecisionMakerFallback: true,
   harvestMaxCompaniesPerRun: 10,
+  apifyConfigured: false,
   contactOutConfigured: false,
   signalHireConfigured: false,
   hunterConfigured: false,
@@ -61,6 +63,7 @@ const DEFAULT_STATE: PipelineConfigState = {
 
 export function AdminPipelineConfigPanel() {
   const [config, setConfig] = useState<PipelineConfigState>(DEFAULT_STATE);
+  const [apifyTokenInput, setApifyTokenInput] = useState("");
   const [contactOutKeyInput, setContactOutKeyInput] = useState("");
   const [signalHireKeyInput, setSignalHireKeyInput] = useState("");
   const [hunterKeyInput, setHunterKeyInput] = useState("");
@@ -146,6 +149,9 @@ export function AdminPipelineConfigPanel() {
             enableHarvestDecisionMakerFallback:
               config.enableHarvestDecisionMakerFallback,
             harvestMaxCompaniesPerRun: config.harvestMaxCompaniesPerRun,
+            ...(apifyTokenInput.trim()
+              ? { apifyApiToken: apifyTokenInput.trim() }
+              : {}),
             ...(contactOutKeyInput.trim()
               ? { contactOutApiKey: contactOutKeyInput.trim() }
               : {}),
@@ -175,6 +181,7 @@ export function AdminPipelineConfigPanel() {
       if (data.pipelineConfig) {
         setConfig(data.pipelineConfig);
       }
+      setApifyTokenInput("");
       setContactOutKeyInput("");
       setSignalHireKeyInput("");
       setHunterKeyInput("");
@@ -329,6 +336,44 @@ export function AdminPipelineConfigPanel() {
                 Default: 10 qualified companies per selected job portal.
               </p>
             </div>
+          </div>
+
+          <div className="rounded-lg border border-indigo-200 bg-indigo-50/50 p-4 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <label
+                  htmlFor="apify-api-token"
+                  className="text-xs font-semibold text-slate-900"
+                >
+                  Apify API Token (Core Scrapers)
+                </label>
+                <p className="text-[10px] text-slate-500">
+                  Powers LinkedIn, Naukri, Indeed, Shine, Google Maps, and HarvestAPI Actors (overrides APIFY_API_TOKEN env var).
+                </p>
+              </div>
+              <span
+                className={cn(
+                  "shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold",
+                  config.apifyConfigured
+                    ? "bg-emerald-100 text-emerald-800"
+                    : "bg-slate-200 text-slate-600"
+                )}
+              >
+                {config.apifyConfigured ? "Configured" : "Not Set"}
+              </span>
+            </div>
+            <input
+              id="apify-api-token"
+              type="password"
+              value={apifyTokenInput}
+              onChange={(e) => setApifyTokenInput(e.target.value)}
+              placeholder={
+                config.apifyConfigured
+                  ? "•••••••••••• (leave blank to keep existing)"
+                  : "Paste Apify API token (apify_api_...)..."
+              }
+              className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 focus:border-indigo-500 focus:outline-none"
+            />
           </div>
 
           <div className="space-y-3">

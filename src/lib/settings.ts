@@ -26,11 +26,13 @@ export interface PipelineConfigDTO {
   googleMapsMaxLookupsPerRun: number;
   enableHarvestDecisionMakerFallback: boolean;
   harvestMaxCompaniesPerRun: number;
+  apifyConfigured?: boolean;
   contactOutConfigured?: boolean;
   signalHireConfigured?: boolean;
   hunterConfigured?: boolean;
   serperConfigured?: boolean;
   getProspectConfigured?: boolean;
+  apifyApiToken?: string;
   contactOutApiKey?: string;
   signalHireApiKey?: string;
   hunterApiKey?: string;
@@ -54,6 +56,7 @@ export const DEFAULT_PIPELINE_CONFIG: PipelineConfigDTO = {
   googleMapsMaxLookupsPerRun: 15,
   enableHarvestDecisionMakerFallback: true,
   harvestMaxCompaniesPerRun: 10,
+  apifyConfigured: false,
   contactOutConfigured: false,
   signalHireConfigured: false,
   hunterConfigured: false,
@@ -113,6 +116,7 @@ export async function getPipelineConfig(): Promise<PipelineConfigDTO> {
       return {
         ...DEFAULT_PIPELINE_CONFIG,
         perActorRawLimit: { ...DEFAULT_PIPELINE_CONFIG.perActorRawLimit },
+        apifyConfigured: Boolean(process.env.APIFY_API_TOKEN?.trim()),
         contactOutConfigured: Boolean(process.env.CONTACTOUT_API_KEY?.trim()),
         signalHireConfigured: Boolean(process.env.SIGNALHIRE_API_KEY?.trim()),
         hunterConfigured: Boolean(process.env.HUNTER_API_KEY?.trim()),
@@ -120,6 +124,8 @@ export async function getPipelineConfig(): Promise<PipelineConfigDTO> {
         getProspectConfigured: Boolean(process.env.GETPROSPECT_API_KEY?.trim()),
       };
     }
+    const apifyToken =
+      row.apifyApiToken?.trim() || process.env.APIFY_API_TOKEN?.trim() || "";
     const contactOutKey =
       row.contactOutApiKey?.trim() || process.env.CONTACTOUT_API_KEY?.trim() || "";
     const signalHireKey =
@@ -158,6 +164,7 @@ export async function getPipelineConfig(): Promise<PipelineConfigDTO> {
         DEFAULT_PIPELINE_CONFIG.harvestMaxCompaniesPerRun,
         100
       ),
+      apifyConfigured: Boolean(apifyToken),
       contactOutConfigured: Boolean(contactOutKey),
       signalHireConfigured: Boolean(signalHireKey),
       hunterConfigured: Boolean(hunterKey),
@@ -170,6 +177,7 @@ export async function getPipelineConfig(): Promise<PipelineConfigDTO> {
     return {
       ...DEFAULT_PIPELINE_CONFIG,
       perActorRawLimit: { ...DEFAULT_PIPELINE_CONFIG.perActorRawLimit },
+      apifyConfigured: Boolean(process.env.APIFY_API_TOKEN?.trim()),
       contactOutConfigured: Boolean(process.env.CONTACTOUT_API_KEY?.trim()),
       signalHireConfigured: Boolean(process.env.SIGNALHIRE_API_KEY?.trim()),
       hunterConfigured: Boolean(process.env.HUNTER_API_KEY?.trim()),
@@ -180,6 +188,7 @@ export async function getPipelineConfig(): Promise<PipelineConfigDTO> {
 }
 
 export async function getProviderApiKeys(): Promise<{
+  apifyApiToken: string;
   contactOutApiKey: string;
   signalHireApiKey: string;
   hunterApiKey: string;
@@ -190,6 +199,7 @@ export async function getProviderApiKeys(): Promise<{
     const row = await prisma.pipelineConfig.findUnique({
       where: { id: GLOBAL_SETTINGS_ID },
       select: {
+        apifyApiToken: true,
         contactOutApiKey: true,
         signalHireApiKey: true,
         hunterApiKey: true,
@@ -198,6 +208,10 @@ export async function getProviderApiKeys(): Promise<{
       },
     });
     return {
+      apifyApiToken:
+        row?.apifyApiToken?.trim() ||
+        process.env.APIFY_API_TOKEN?.trim() ||
+        "",
       contactOutApiKey:
         row?.contactOutApiKey?.trim() ||
         process.env.CONTACTOUT_API_KEY?.trim() ||
@@ -221,6 +235,7 @@ export async function getProviderApiKeys(): Promise<{
     };
   } catch {
     return {
+      apifyApiToken: process.env.APIFY_API_TOKEN?.trim() || "",
       contactOutApiKey: process.env.CONTACTOUT_API_KEY?.trim() || "",
       signalHireApiKey: process.env.SIGNALHIRE_API_KEY?.trim() || "",
       hunterApiKey: process.env.HUNTER_API_KEY?.trim() || "",
@@ -239,6 +254,7 @@ export async function updatePipelineConfig(
     googleMapsMaxLookupsPerRun?: unknown;
     enableHarvestDecisionMakerFallback?: unknown;
     harvestMaxCompaniesPerRun?: unknown;
+    apifyApiToken?: unknown;
     contactOutApiKey?: unknown;
     signalHireApiKey?: unknown;
     hunterApiKey?: unknown;
@@ -280,6 +296,10 @@ export async function updatePipelineConfig(
     100
   );
 
+  const nextApifyToken =
+    typeof input.apifyApiToken === "string" && input.apifyApiToken.trim()
+      ? input.apifyApiToken.trim()
+      : existingKeys.apifyApiToken;
   const nextContactOutKey =
     typeof input.contactOutApiKey === "string" && input.contactOutApiKey.trim()
       ? input.contactOutApiKey.trim()
@@ -311,6 +331,9 @@ export async function updatePipelineConfig(
       googleMapsMaxLookupsPerRun: nextMapsMax,
       enableHarvestDecisionMakerFallback: nextEnableHarvest,
       harvestMaxCompaniesPerRun: nextHarvestMax,
+      ...(typeof input.apifyApiToken === "string" && input.apifyApiToken.trim()
+        ? { apifyApiToken: input.apifyApiToken.trim() }
+        : {}),
       ...(typeof input.contactOutApiKey === "string" &&
       input.contactOutApiKey.trim()
         ? { contactOutApiKey: input.contactOutApiKey.trim() }
@@ -340,6 +363,7 @@ export async function updatePipelineConfig(
       googleMapsMaxLookupsPerRun: nextMapsMax,
       enableHarvestDecisionMakerFallback: nextEnableHarvest,
       harvestMaxCompaniesPerRun: nextHarvestMax,
+      apifyApiToken: nextApifyToken || null,
       contactOutApiKey: nextContactOutKey,
       signalHireApiKey: nextSignalHireKey,
       hunterApiKey: nextHunterKey,
@@ -357,6 +381,9 @@ export async function updatePipelineConfig(
     googleMapsMaxLookupsPerRun: saved.googleMapsMaxLookupsPerRun,
     enableHarvestDecisionMakerFallback: saved.enableHarvestDecisionMakerFallback,
     harvestMaxCompaniesPerRun: saved.harvestMaxCompaniesPerRun,
+    apifyConfigured: Boolean(
+      saved.apifyApiToken?.trim() || process.env.APIFY_API_TOKEN?.trim()
+    ),
     contactOutConfigured: Boolean(
       saved.contactOutApiKey?.trim() || process.env.CONTACTOUT_API_KEY?.trim()
     ),

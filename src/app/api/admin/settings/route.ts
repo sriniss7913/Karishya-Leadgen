@@ -50,6 +50,7 @@ export async function PATCH(req: NextRequest) {
         googleMapsMaxLookupsPerRun?: number;
         enableHarvestDecisionMakerFallback?: boolean;
         harvestMaxCompaniesPerRun?: number;
+        apifyApiToken?: string;
         contactOutApiKey?: string;
         signalHireApiKey?: string;
         hunterApiKey?: string;

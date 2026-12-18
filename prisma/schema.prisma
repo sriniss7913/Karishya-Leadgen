@@ -298,6 +298,7 @@ model PipelineConfig {
   googleMapsMaxLookupsPerRun         Int      @default(15) @map("google_maps_max_lookups_per_run")
   enableHarvestDecisionMakerFallback Boolean  @default(true) @map("enable_harvest_decision_maker_fallback")
   harvestMaxCompaniesPerRun          Int      @default(10) @map("harvest_max_companies_per_run")
+  apifyApiToken                      String?  @db.Text
   contactOutApiKey                   String   @default("") @map("contact_out_api_key") @db.Text
   signalHireApiKey                   String   @default("") @map("signal_hire_api_key") @db.Text
   hunterApiKey                       String   @default("") @map("hunter_api_key") @db.Text
